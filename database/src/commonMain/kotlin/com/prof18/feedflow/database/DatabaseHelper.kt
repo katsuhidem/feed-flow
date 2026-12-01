@@ -243,6 +243,41 @@ class DatabaseHelper(
         }
     }
 
+    suspend fun getPrefetchAssetInfo(urlHash: String): PrefetchAssetInfo? = withContext(backgroundDispatcher) {
+        dbRef.feedItemQueries
+            .selectPrefetchAssetInfo(urlHash)
+            .executeAsOneOrNull()
+            ?.let { row ->
+                PrefetchAssetInfo(
+                    feedItemId = row.url_hash,
+                    url = row.url,
+                    feedContent = row.content,
+                    imageUrl = row.image_url,
+                )
+            }
+    }
+
+    suspend fun getUnreadFetchedItemsForBackfill(
+        limit: Long,
+        sortOrder: FeedOrder = FeedOrder.NEWEST_FIRST,
+    ): List<PrefetchAssetInfo> =
+        withContext(backgroundDispatcher) {
+            dbRef.feedItemQueries
+                .selectUnreadFetchedForBackfill(
+                    sortOrder = sortOrder.sqlValue,
+                    limit = limit,
+                )
+                .executeAsList()
+                .map { row ->
+                    PrefetchAssetInfo(
+                        feedItemId = row.url_hash,
+                        url = row.url,
+                        feedContent = row.content,
+                        imageUrl = row.image_url,
+                    )
+                }
+        }
+
     fun getFeedWidgetItems(
         pageSize: Long,
         filter: WidgetContentFilter = WidgetContentFilter.Timeline,
@@ -2470,3 +2505,10 @@ class DatabaseHelper(
         private const val READ_COUNT_CHUNK_SIZE = 500
     }
 }
+
+data class PrefetchAssetInfo(
+    val feedItemId: String,
+    val url: String,
+    val feedContent: String?,
+    val imageUrl: String?,
+)

@@ -1,9 +1,22 @@
 # STATUS
 
-最終更新: 2026-12-01(エージェント。Phase 4m は完了し、人の確認と指示で main にマージ済み。次は Phase 4 の項目から、使ってみて不足を感じたものに着手する)
+最終更新: 2026-12-01(エージェント。Phase 4n Wi-Fi 同期時のオフライン画像・Web ページキャッシュを実装し、単体テスト・ビルド・Fold8 実機でのバックフィルとモバイル画像ブロック下でのキャッシュ配信まで確認完了。ブランチ phase/4n の確認と main マージ待ち)
 
 ## 現在地
 
+- フェーズ: Phase 4n(Wi-Fi 同期時のオフライン画像・Web ページキャッシュ)の実装と自動・実機確認が完了(2026-12-01、ブランチ `phase/4n`、`phase/4m` 先頭 `e42964c14` から作成)。計画は `docs/PLAN.md`「Phase 4n」(人が推奨案＋先読み済み未読記事のバックフィルを承認)
+  - 実装:
+    - `shared/.../feeditem/FeedItemContentFileHandler.kt` / `JvmFeedItemContentFileHandler.kt`: 抽出失敗時の元ページ HTML を `files/articles/<id>.raw.html` として保存・読み込み・削除するメソッドを追加
+    - `shared/.../feeditem/ArticleContentParser.kt` / `KleadArticleContentParser.kt` / `ReaderContentFetcher.kt`: 先読み時は HTML を 1 回だけ取得し、Klead 抽出成功時は本文 HTML を、抽出失敗時は元ページ HTML(`.raw.html`)を保存(`parseForPrefetch` / `fetchForPrefetch` / `fetchRawWebHtml`)
+    - `shared/.../contentprefetch/OfflineAssetCache.kt` / `ContentPrefetcher.kt` / `database/.../FeedItem.sq` / `DatabaseHelper.kt`: HTML(`<img>` の `src` / `data-src` / `data-original` / `data-lazy-src` / `srcset`)と見出し画像から相対 URL 解決・重複除去付きで画像 URL を抽出し(`extractCacheableImageUrls`、1記事最大20枚)、Wi-Fi 先読み時に画像キャッシュ＋一覧サムネ(Coil)を保存。さらに WorkManager バックグラウンドで先読み済み未読記事(表示順設定 `FeedOrder` に合わせて最大 200 件)の画像と欠損 `.raw.html` を順次バックフィル
+    - `androidApp/.../datause/DiskImageLruStore.kt` / `AndroidOfflineAssetCache.kt` / `DataUsePrefs.kt` / `DataUseSetup.kt` / `DataUseSettingsSection.kt` / `FeedFlowApp.kt`: `cacheDir/reader_images/` に SHA-256 キーで画像と MIME を保存する 300MB LRU キャッシュ(1画像最大 5MB、タイムアウト 10 秒)を実装。設定「通信量」に「Wi-Fi 接続時に画像と Web ページもキャッシュする」(既定オン)を追加。既存の「オフライン記事を削除」(`SyncAndStorageSettingsViewModel.clearDownloadedArticleContent`)で画像キャッシュとバックフィル記録も削除
+    - `androidApp/.../readermode/ReaderCacheWebViewClient.kt` / `ReaderMedia.kt` / `ReaderModeScreen.android.kt`: リーダーモードと `FallbackWebView` に `shouldInterceptRequest` によるキャッシュ配信・未キャッシュ遮断・閲覧時キャッシュ保存を導入。`FallbackWebView` はオフラインかつ `.raw.html` がある場合にローカル描画し、無い場合も `LOAD_CACHE_ELSE_NETWORK` を設定
+  - テスト・ビルド:
+    - `OfflineAssetPrefetchTest` 3件(URL 抽出と相対解決・抽出失敗時の `.raw.html` と画像キャッシュ・未読バックフィルとモバイル制限)と `DiskImageLruStoreTest` 3件(保存/MIME・LRU 追い出し・全削除)を追加。`:shared:jvmTest`、`:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
+  - 実機(2026-12-01 21:49〜21:54、Fold8、Wi-Fi + AdGuard VPN(`VPN|WIFI`)。adb で導入・ログ・キャッシュ実ファイル・検証スイッチ確認):
+    - 起動直後に `ContentPrefetchWorker` が動き、新規先読み記事(18画像)と未読バックフィル(表示順 `OLDEST_FIRST` に合わせて先頭記事から処理)が実行され、`cache/reader_images` に 1,201 画像(255MB、300MB 上限内に収まる)、`files/articles` に `.raw.html` 5 件が保存された
+    - 検証用スイッチ(`debug_treat_as_mobile=true`、`block_media_on_mobile=true`)でモバイル回線扱いにして起動: バックフィルは `prefetch held: wifi_only=true kind=MOBILE` で即座に停止。リーダーモードを開くと `reader media: blocked=true local_page=true` の状態で `OfflineCache: webview served image from disk cache: https://static.zenn.studio/images/drawing/discussion.png` を確認し、未キャッシュ画像(`favicon.ico` 等)は `webview blocked uncached resource` で通信遮断。確認後に `debug_treat_as_mobile=false` へ復元済み。crash バッファは空
+  - 未確認(人への確認依頼): 本物の機内モードでの画像付き記事・`.raw.html` 記事のオフライン表示と、「通信量」設定画面の新スイッチの見た目
 - フェーズ: Phase 4m(リーダーモードの日時表示と記事位置表示)は完了(2026-12-01)。人の確認と指示によりエージェントが `phase/4m` を `main` に fast-forward マージして `origin/main` へプッシュ済み(`main` と `phase/4m` は `ebc535dde` で一致)。この STATUS の締めのコミットだけが、マージの後に `phase/4m` に載っている(文書だけ。次のフェーズのブランチはここから切る)。ブランチ `phase/4m` は `main`(`91ddf6d06`)から作成。計画は `docs/PLAN.md`「Phase 4m」(人が推奨案を承認)
   - 実装:
     - `database/.../FeedItem.sq` / `DatabaseHelper.kt`: フィルタ条件に一致する全記事数を返す `countFeedsForFilter`(`countFeedItems`)、既読化済みの読み込み済み記事数を補う `countReadInIds`(`countReadFeedItemsIn`)、記事の公開日時を引く `selectPubDate`(`getFeedItemPubDate`) を追加
@@ -328,15 +341,18 @@
 
 ## 次の作業
 
-1. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
-2. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
-3. 次のフェーズのブランチは、`phase/4m` の先頭(この STATUS の締めのコミット)から切る
+1. 人が Fold8 で機内モードやモバイル回線でのオフライン画像表示・設定画面の見た目を確認し、問題なければ `phase/4n` を `main` にマージする
+2. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
+3. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
+4. 次のフェーズのブランチは、`phase/4n` のマージ後(または締めのコミット)から切る
 
 ## 人への依頼
 
-- いま依頼していることはありません。日常で使ってみて気づいた点や、次に着手したい項目があれば知らせてください。
+- Fold8 に最新の debug APK を導入済みです(Wi-Fi で画像キャッシュと `.raw.html` のバックフィルも進んでいます)。機内モードやモバイル回線で画像付き記事を開いてキャッシュから表示されること、および設定「読み方 → 通信量」の新スイッチの見た目を確認してください。問題なければ `phase/4n` を `main` にマージしてください(マージ代行のご指示でも対応します)。
 
 ## 人からの連絡
+
+- 2026-12-01: Wi-Fi 接続時の同期処理でリーダーモードのコンテンツ(Web サイト表示含む)と画像をオフライン用にキャッシュしたい。Phase 4n の推奨設計案＋先読み済み未読記事のバックフィルありを承認。
 
 - 2026-12-01: Phase 4m を実機確認して問題なし、`main` へのマージを指示。
 
@@ -441,6 +457,8 @@
 - 2026-11-14: URLは端末名ではなく freshrss のサービスにした。それが正になるように計画を書き直す。
 
 ## 判断の記録
+
+- 2026-12-01: Phase 4n で Android `WebView` の `blockNetworkLoads = true` を使うと `shouldInterceptRequest` より前に全 HTTP 要求が遮断されキャッシュ画像も返せなくなるため、リーダーモードでは `blockNetworkLoads` をオフにしたうえで `ReaderCacheWebViewClient.shouldInterceptRequest()` 内で「(1) ディスクキャッシュ優先配信 → (2) モバイル制限中／オフライン時は未キャッシュ要求を空レスポンスで遮断 → (3) Wi-Fi／解除時は取得してキャッシュ保存」を一貫制御する構成にした。また実機検証で未読バックフィルが新着順固定だと古い順表示の先頭記事より先の新着が処理されることに気づいたため、`FeedAppearanceSettingsRepository.getFeedOrder()` に連動する形へ修正した。
 
 - 2026-12-01: Phase 4m の記事位置表示(`現在番号/全件数`)では、未読のみ表示時に「記事を開いた直後に既読化される1件」が `countFeedsForFilter(is_read=0)` から落ちるずれを防ぐため、読み込み済み `readingOrder` のうち既読になった件数(`countReadFeedItemsIn`)を加算して、一覧スナップショットと完全に一致する分母(`1/1000` 等)を算出するようにした。日時要素には `translate="no"` を付け、`ReaderTranslationScript` のブロック収集対象から除外した。
 

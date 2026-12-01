@@ -6,6 +6,7 @@ import com.prof18.feedflow.core.model.AutoDeletePeriod
 import com.prof18.feedflow.core.model.BackgroundSyncRestrictions
 import com.prof18.feedflow.shared.data.SettingsRepository
 import com.prof18.feedflow.shared.domain.BackgroundSyncScheduler
+import com.prof18.feedflow.shared.domain.contentprefetch.OfflineAssetCache
 import com.prof18.feedflow.shared.domain.feeditem.FeedItemContentFileHandler
 import com.prof18.feedflow.shared.domain.model.SyncPeriod
 import com.prof18.feedflow.shared.presentation.model.SyncAndStorageState
@@ -20,6 +21,7 @@ class SyncAndStorageSettingsViewModel internal constructor(
     private val settingsRepository: SettingsRepository,
     private val feedItemContentFileHandler: FeedItemContentFileHandler,
     private val backgroundSyncScheduler: BackgroundSyncScheduler,
+    private val offlineAssetCache: OfflineAssetCache? = null,
 ) : ViewModel() {
 
     private val stateMutableFlow = MutableStateFlow(SyncAndStorageState())
@@ -114,6 +116,7 @@ class SyncAndStorageSettingsViewModel internal constructor(
     fun clearDownloadedArticleContent() {
         viewModelScope.launch {
             feedItemContentFileHandler.clearAllContent()
+            offlineAssetCache?.clearAll()
         }
     }
 }

@@ -193,6 +193,7 @@ class FeedFlowApp : Application(), SingletonImageLoader.Factory {
 
         tailnet.install()
         translation.install()
+        dataUse.install()
 
         feedDownloadWorkerEnqueuer.enqueueWork()
 

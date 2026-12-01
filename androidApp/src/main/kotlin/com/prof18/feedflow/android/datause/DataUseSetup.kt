@@ -7,6 +7,7 @@ import coil3.request.CachePolicy
 import com.prof18.feedflow.android.BuildConfig
 import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchGate
 import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchRepository
+import com.prof18.feedflow.shared.domain.contentprefetch.OfflineAssetCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,13 @@ class DataUseSetup(app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val prefs = DataUsePrefs(app)
     val network = NetworkKindMonitor(app)
+    val offlineAssetCache = AndroidOfflineAssetCache(app, prefs)
+
+    /** True when the device currently has no internet connection (e.g. airplane mode). */
+    val isOffline: StateFlow<Boolean> =
+        network.kind.combine(prefs.debugTreatAsMobile) { kind, _ ->
+            kind == NetworkKind.NONE
+        }.stateIn(scope, SharingStarted.Eagerly, false)
 
     /** The kind that the settings act on: the real one, unless a debug build is told to pretend. */
     private fun effective(kind: NetworkKind, treatAsMobile: Boolean): NetworkKind =
@@ -83,11 +91,20 @@ class DataUseSetup(app: Application) {
     val koinModule: Module = module {
         single { this@DataUseSetup }
         single<ContentPrefetchGate> { prefetchGate }
+        single<OfflineAssetCache> { offlineAssetCache }
+        single { offlineAssetCache }
     }
 
     init {
         network.start()
         mediaBlocked.drop(1).onEach { log.i { "media blocked=$it" } }.launchIn(scope)
+    }
+
+    /** Called after Koin has started so unread image/HTML backfill schedules automatically on Wi-Fi. */
+    fun install() {
+        if (prefs.cacheMediaOnWifi.value) {
+            KoinPlatform.getKoin().get<ContentPrefetchRepository>().startBackgroundFetching()
+        }
     }
 
     /**
@@ -98,6 +115,14 @@ class DataUseSetup(app: Application) {
         prefs.setPrefetchWifiOnly(value)
         log.i { "prefetch wifi_only=$value" }
         KoinPlatform.getKoin().get<ContentPrefetchRepository>().startBackgroundFetching()
+    }
+
+    fun setCacheMediaOnWifi(value: Boolean) {
+        prefs.setCacheMediaOnWifi(value)
+        log.i { "cache media_on_wifi=$value" }
+        if (value) {
+            KoinPlatform.getKoin().get<ContentPrefetchRepository>().startBackgroundFetching()
+        }
     }
 
     private companion object {

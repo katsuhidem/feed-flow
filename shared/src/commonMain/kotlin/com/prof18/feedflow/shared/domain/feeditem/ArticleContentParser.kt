@@ -17,10 +17,22 @@ interface ArticleContentParser {
     suspend fun parseHtml(html: String, url: String): String? = null
 
     /**
+     * fork (Phase 4n): downloads [url] once and returns either the extracted reader body or,
+     * when extraction fails, the raw HTML so it can be cached for offline fallback display.
+     */
+    suspend fun parseForPrefetch(url: String): ArticlePrefetchParseResult =
+        ArticlePrefetchParseResult(extractedHtml = parse(url), rawHtml = null)
+
+    /**
      * Returns feed-provided HTML (`content:encoded` / `description`) in the platform's reader format.
      */
     suspend fun prepareFeedContent(html: String, baseUrl: String?): String
 }
+
+data class ArticlePrefetchParseResult(
+    val extractedHtml: String?,
+    val rawHtml: String?,
+)
 
 sealed interface ArticleParseResult {
     data class Content(val content: String, val baseUrl: String) : ArticleParseResult

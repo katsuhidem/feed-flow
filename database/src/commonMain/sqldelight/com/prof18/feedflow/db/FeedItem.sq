@@ -172,6 +172,17 @@ SELECT pub_date FROM feed_item WHERE url_hash = :urlHash;
 countReadInIds:
 SELECT COUNT(*) FROM feed_item WHERE is_read = 1 AND url_hash IN :urlHashes;
 
+selectPrefetchAssetInfo:
+SELECT url_hash, url, content, image_url FROM feed_item WHERE url_hash = :urlHash;
+
+selectUnreadFetchedForBackfill:
+SELECT url_hash, url, content, image_url FROM feed_item
+WHERE is_read = 0 AND content_fetched = 1 AND is_blocked = 0
+ORDER BY
+    CASE WHEN :sortOrder = 'ASC' THEN pub_date END ASC,
+    CASE WHEN :sortOrder = 'DESC' THEN pub_date END DESC
+LIMIT :limit;
+
 selectFeedItemsForExport:
 SELECT url_hash, url, title, subtitle, image_url, feed_source_id, is_read, is_bookmarked, pub_date, comments_url, notification_sent, is_blocked
 FROM feed_item

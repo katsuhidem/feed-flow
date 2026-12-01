@@ -45,6 +45,16 @@ internal fun DataUseSettingsSection(setup: DataUseSetup, modifier: Modifier = Mo
             style = MaterialTheme.typography.bodySmall,
         )
 
+        val cacheMedia by setup.prefs.cacheMediaOnWifi.collectAsStateWithLifecycle()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "Wi-Fi 接続時に画像と Web ページもキャッシュする", modifier = Modifier.weight(1f))
+            Switch(checked = cacheMedia, onCheckedChange = { setup.setCacheMediaOnWifi(it) })
+        }
+        Text(
+            text = "Wi-Fi での同期やバックグラウンド先読みで、記事内の画像や本文抽出できなかった元ページも端末に保存します(上限 300MB)。オフラインやモバイル回線でもキャッシュ済みの画像は通信なしで表示されます。",
+            style = MaterialTheme.typography.bodySmall,
+        )
+
         val blockMedia by setup.prefs.blockMediaOnMobile.collectAsStateWithLifecycle()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text = "モバイル回線では画像と動画を読み込まない", modifier = Modifier.weight(1f))

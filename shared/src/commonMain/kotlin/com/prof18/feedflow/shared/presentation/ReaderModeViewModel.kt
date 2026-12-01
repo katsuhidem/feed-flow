@@ -233,6 +233,9 @@ class ReaderModeViewModel internal constructor(
     suspend fun getAudioEpisodeReaderInfo(feedItemId: FeedItemId): FeedItemUrlInfo? =
         databaseHelper.getFeedItemUrlInfo(feedItemId.id)
 
+    suspend fun loadCachedRawWebHtml(articleId: String): String? =
+        feedItemContentFileHandler.loadRawWebHtml(articleId)
+
     fun clearSelection() {
         articleReportMutableState.value = ArticleReportUiState()
         loadTicket?.revoke()

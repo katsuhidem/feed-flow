@@ -11,6 +11,7 @@ import com.prof18.feedflow.android.datause.rememberReaderMediaBlock
 import com.prof18.feedflow.android.translation.ArticleTranslationButton
 import com.prof18.feedflow.android.translation.TranslationDebug
 import android.webkit.CookieManager
+import android.webkit.WebSettings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -195,8 +197,9 @@ internal fun ReaderModeScreen(
     LaunchedEffect(translationViewModel, currentTranslationId) {
         translationViewModel.setCurrentArticle(currentTranslationId)
     }
-    // fork (Phase 4a / 4l): images and video are held back per article on mobile connections
+    // fork (Phase 4a / 4l / 4n): images and video are held back per article on mobile connections
     val dataUse = koinInject<DataUseSetup>()
+    val isOffline by dataUse.isOffline.collectAsStateWithLifecycle()
     val mediaBlock = rememberReaderMediaBlock(setup = dataUse)
     val currentMediaKey = when (readerModeState) {
         is ReaderModeState.Success -> readerModeState.readerModeData.id.id
@@ -361,9 +364,13 @@ internal fun ReaderModeScreen(
                         is ReaderModeState.ContentNotAvailable -> {
                             if (slot.isCurrent) {
                                 ReaderFallbackContent(
+                                    articleId = slotState.id,
                                     url = slotState.url,
                                     showingFallbackWebsite = showingFallbackWebsite,
                                     mediaBlocked = mediaBlock.isBlocked(slotState.url.takeIf { showingFallbackWebsite }),
+                                    isOffline = isOffline,
+                                    dataUse = dataUse,
+                                    loadCachedRawHtml = readerModeViewModel::loadCachedRawWebHtml,
                                     hasAudioPlayer = audioState.episode != null,
                                     toolbarHeightPx = toolbarHeightPx,
                                     contentPadding = contentPadding,
@@ -394,6 +401,8 @@ internal fun ReaderModeScreen(
                                 readerModeState = slotState,
                                 translation = translationViewModel,
                                 mediaBlocked = mediaBlock.isBlocked(slot.articleId),
+                                isOffline = isOffline,
+                                dataUse = dataUse,
                                 onSwipeTouch = { blocked ->
                                     if (slot.isCurrent) swipeState.onPageTouch(blocked)
                                 },
@@ -544,9 +553,13 @@ private fun ReaderContentUnavailable(modifier: Modifier = Modifier) {
 
 @Composable
 private fun ReaderFallbackContent(
+    articleId: String,
     url: String,
     showingFallbackWebsite: Boolean,
     mediaBlocked: Boolean,
+    isOffline: Boolean,
+    dataUse: DataUseSetup,
+    loadCachedRawHtml: suspend (String) -> String?,
     hasAudioPlayer: Boolean,
     toolbarHeightPx: StateFlow<Int>,
     contentPadding: PaddingValues,
@@ -570,8 +583,12 @@ private fun ReaderFallbackContent(
                 .padding(contentPadding),
         )
         else -> FallbackWebView(
+            articleId = articleId,
             url = url,
             mediaBlocked = mediaBlocked,
+            isOffline = isOffline,
+            dataUse = dataUse,
+            loadCachedRawHtml = loadCachedRawHtml,
             hasAudioPlayer = hasAudioPlayer,
             toolbarHeightPx = toolbarHeightPx,
             contentPadding = contentPadding,
@@ -618,15 +635,32 @@ private fun ReaderOpenedExternally(
 
 @Composable
 private fun FallbackWebView(
+    articleId: String,
     url: String,
     mediaBlocked: Boolean,
+    isOffline: Boolean,
+    dataUse: DataUseSetup,
+    loadCachedRawHtml: suspend (String) -> String?,
     hasAudioPlayer: Boolean,
     toolbarHeightPx: StateFlow<Int>,
     contentPadding: PaddingValues,
     navigator: WebViewNavigator,
     onDownloadRequested: (String) -> Unit,
 ) {
-    val state = rememberWebViewState(url)
+    val cachedRawHtml by produceState<String?>(null, articleId) {
+        value = loadCachedRawHtml(articleId)
+    }
+    val useCachedRaw = isOffline && !cachedRawHtml.isNullOrBlank()
+    val state = if (useCachedRaw) {
+        rememberWebViewStateWithHTMLData(data = cachedRawHtml.orEmpty(), baseUrl = url)
+    } else {
+        rememberWebViewState(url)
+    }
+    LaunchedEffect(useCachedRaw, articleId) {
+        if (useCachedRaw) {
+            Logger.withTag("OfflineCache").i { "fallback serving cached raw HTML for $articleId" }
+        }
+    }
     val latestOnDownloadRequested by rememberUpdatedState(onDownloadRequested)
     val measuredToolbarHeightPx by toolbarHeightPx.collectAsStateWithLifecycle()
     val density = LocalDensity.current
@@ -636,12 +670,25 @@ private fun FallbackWebView(
         0.dp
     }
     var showPageLoader by remember { mutableStateOf(true) }
-    // fork (Phase 4a): the page itself comes from the network, so only its images are held back
     var nativeWebView by remember { mutableStateOf<android.webkit.WebView?>(null) }
     val latestMediaBlocked by rememberUpdatedState(mediaBlocked)
-    SideEffect { nativeWebView?.applyMediaBlock(mediaBlocked, localPage = false) }
+    val latestIsOffline by rememberUpdatedState(isOffline)
+    val cacheClient = remember(dataUse, useCachedRaw) {
+        ReaderCacheWebViewClient(
+            cache = dataUse.offlineAssetCache,
+            localPage = useCachedRaw,
+            isMediaBlocked = { latestMediaBlocked },
+            isOffline = { latestIsOffline },
+        )
+    }
+    SideEffect {
+        nativeWebView?.apply {
+            applyMediaBlock(mediaBlocked, localPage = useCachedRaw)
+            settings.cacheMode = if (isOffline) WebSettings.LOAD_CACHE_ELSE_NETWORK else WebSettings.LOAD_DEFAULT
+        }
+    }
 
-    SideEffect(url) {
+    SideEffect(url, useCachedRaw) {
         showPageLoader = true
     }
     SideEffect(state.loadingState) {
@@ -657,9 +704,14 @@ private fun FallbackWebView(
             modifier = Modifier.fillMaxSize().padding(bottom = dockInset),
             state = state,
             navigator = navigator,
-            platformWebViewParams = PlatformWebViewParams(chromeClient = rememberFullscreenVideoChromeClient()),
+            platformWebViewParams = PlatformWebViewParams(
+                client = cacheClient,
+                chromeClient = rememberFullscreenVideoChromeClient(),
+            ),
             onCreated = { webView ->
-                webView.applyMediaBlock(latestMediaBlocked, localPage = false)
+                webView.applyMediaBlock(latestMediaBlocked, localPage = useCachedRaw)
+                webView.settings.cacheMode =
+                    if (latestIsOffline) WebSettings.LOAD_CACHE_ELSE_NETWORK else WebSettings.LOAD_DEFAULT
                 nativeWebView = webView
                 webView.setDownloadListener { downloadUrl, _, _, _, _ ->
                     latestOnDownloadRequested(downloadUrl)
@@ -715,8 +767,10 @@ private fun ReaderMode(
     modifier: Modifier = Modifier,
     // fork (Phase 3 / 4l)
     translation: ArticleTranslationViewModel? = null,
-    // fork (Phase 4a / 4l)
+    // fork (Phase 4a / 4l / 4n)
     mediaBlocked: Boolean = false,
+    isOffline: Boolean = false,
+    dataUse: DataUseSetup? = null,
     // fork (Phase 4i / 4l): whether a sideways drag from the touched place belongs to the page
     onSwipeTouch: (blocked: Boolean) -> Unit = {},
 ) {
@@ -902,11 +956,20 @@ private fun ReaderMode(
         )
     }
 
-    // fork (Phase 4a): reader mode gets its page as text, so every network load is an image, a video
-    // or an embed. The side effect runs before the WebView takes a new article, and again when the
-    // user asks for the images.
+    // fork (Phase 4a / 4n): serve cached images from disk even offline or on mobile; block uncached media when blocked.
     var nativeWebView by remember { mutableStateOf<android.webkit.WebView?>(null) }
     val latestMediaBlocked by rememberUpdatedState(mediaBlocked)
+    val latestIsOffline by rememberUpdatedState(isOffline)
+    val cacheClient = remember(dataUse) {
+        dataUse?.let { setup ->
+            ReaderCacheWebViewClient(
+                cache = setup.offlineAssetCache,
+                localPage = true,
+                isMediaBlocked = { latestMediaBlocked },
+                isOffline = { latestIsOffline },
+            )
+        }
+    }
     SideEffect {
         nativeWebView?.apply {
             applyMediaBlock(mediaBlocked, localPage = true)
@@ -1029,7 +1092,10 @@ private fun ReaderMode(
             webViewJsBridge = jsBridge,
             // Replacing reader HTML must not turn Back into browser-history navigation.
             captureBackPresses = false,
-            platformWebViewParams = PlatformWebViewParams(chromeClient = rememberFullscreenVideoChromeClient()),
+            platformWebViewParams = PlatformWebViewParams(
+                client = cacheClient,
+                chromeClient = rememberFullscreenVideoChromeClient(),
+            ),
             onCreated = { webView ->
                 // fork (Phase 4a): set before the article is handed to the WebView
                 webView.applyMediaBlock(latestMediaBlocked, localPage = true)

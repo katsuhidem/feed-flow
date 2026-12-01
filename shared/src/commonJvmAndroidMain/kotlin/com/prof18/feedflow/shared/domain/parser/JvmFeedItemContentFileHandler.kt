@@ -85,6 +85,40 @@ internal class JvmFeedItemContentFileHandler(
         return File(getArticlesDirectory(), "$feedItemId.html")
     }
 
+    private fun getRawWebFile(feedItemId: String): File {
+        return File(getArticlesDirectory(), "$feedItemId.raw.html")
+    }
+
+    override suspend fun saveRawWebHtml(feedItemId: String, html: String) {
+        withContext(dispatcherProvider.io) {
+            try {
+                val file = getRawWebFile(feedItemId)
+                file.writeText(html)
+                logger.d { "Saved raw web HTML for feed item: $feedItemId (${html.length} bytes)" }
+            } catch (e: Exception) {
+                logger.e(e) { "Failed to save raw web HTML for feed item: $feedItemId" }
+            }
+        }
+    }
+
+    override suspend fun loadRawWebHtml(feedItemId: String): String? = withContext(dispatcherProvider.io) {
+        try {
+            val file = getRawWebFile(feedItemId)
+            if (file.exists()) file.readText() else null
+        } catch (e: Exception) {
+            logger.e(e) { "Failed to load raw web HTML for feed item: $feedItemId" }
+            null
+        }
+    }
+
+    override suspend fun hasRawWebHtml(feedItemId: String): Boolean = withContext(dispatcherProvider.io) {
+        try {
+            getRawWebFile(feedItemId).exists()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override suspend fun saveFeedItemContentToFile(feedItemId: String, content: String) {
         withContext(dispatcherProvider.io) {
             try {
@@ -135,6 +169,10 @@ internal class JvmFeedItemContentFileHandler(
                 if (file.exists()) {
                     file.delete()
                     logger.d { "Deleted content for feed item: $feedItemId" }
+                }
+                val rawFile = getRawWebFile(feedItemId)
+                if (rawFile.exists()) {
+                    rawFile.delete()
                 }
             } catch (e: Exception) {
                 logger.e(e) { "Failed to delete content for feed item: $feedItemId" }

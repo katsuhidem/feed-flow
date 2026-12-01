@@ -280,8 +280,11 @@ private fun getCoreModule(appConfig: AppConfig) = module {
             logger = getWith("ContentPrefetcher"),
             databaseHelper = get(),
             readerContentFetcher = get(),
-            // fork (Phase 4a)
+            // fork (Phase 4a / 4n)
             gate = getOrNull(),
+            fileHandler = get(),
+            assetCache = getOrNull(),
+            feedAppearanceSettingsRepository = get(),
         )
     }
 
@@ -464,6 +467,7 @@ private fun getCoreModule(appConfig: AppConfig) = module {
             settingsRepository = get(),
             feedItemContentFileHandler = get(),
             backgroundSyncScheduler = get(),
+            offlineAssetCache = getOrNull(),
         )
     }
 

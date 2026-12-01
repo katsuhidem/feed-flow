@@ -39,6 +39,43 @@ internal class ReaderContentFetcher(
         return content
     }
 
+    /**
+     * fork (Phase 4n): fetches and parses [url] once. When extraction succeeds, saves the reader
+     * body; when extraction fails and [saveRawOnFailure] is true, saves the raw HTML for offline
+     * fallback rendering.
+     */
+    suspend fun fetchForPrefetch(
+        feedItemId: String,
+        url: String,
+        save: Boolean,
+        saveRawOnFailure: Boolean,
+    ): ArticlePrefetchParseResult {
+        val result = articleContentParser.parseForPrefetch(url)
+        val extracted = result.extractedHtml?.takeIf { it.isNotBlank() }
+        if (extracted != null) {
+            if (save) feedItemContentFileHandler.saveFeedItemContentToFile(feedItemId, extracted)
+            return ArticlePrefetchParseResult(extractedHtml = extracted, rawHtml = null)
+        }
+        val raw = result.rawHtml?.takeIf { it.isNotBlank() }
+        if (save && saveRawOnFailure && raw != null) {
+            feedItemContentFileHandler.saveRawWebHtml(feedItemId, raw)
+            return ArticlePrefetchParseResult(extractedHtml = null, rawHtml = raw)
+        }
+        return ArticlePrefetchParseResult(extractedHtml = null, rawHtml = null)
+    }
+
+    /** fork (Phase 4n): fetches raw web HTML for an unread article whose extraction failed earlier. */
+    suspend fun fetchRawWebHtml(feedItemId: String, url: String): String? = try {
+        val retrieved = htmlRetriever.retrieveResult(url) as? HtmlRetrievalResult.Content ?: return null
+        val html = retrieved.html.takeIf { it.isNotBlank() } ?: return null
+        feedItemContentFileHandler.saveRawWebHtml(feedItemId, html)
+        html
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
     suspend fun fetchForReader(
         articleId: String,
         url: String,

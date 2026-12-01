@@ -6,6 +6,7 @@ import com.prof18.feedflow.shared.domain.HtmlRetriever
 import com.prof18.feedflow.shared.domain.ReaderContentLanguage
 import com.prof18.feedflow.shared.domain.feeditem.ArticleContentParser
 import com.prof18.feedflow.shared.domain.feeditem.ArticleParseResult
+import com.prof18.feedflow.shared.domain.feeditem.ArticlePrefetchParseResult
 import com.prof18.klead.Klead
 import com.prof18.klead.KleadOptions
 import com.prof18.klead.KleadOutput
@@ -19,6 +20,29 @@ internal class KleadArticleContentParser(
 
     override suspend fun parse(url: String): String? =
         (parseResult(url) as? ArticleParseResult.Content)?.content
+
+    override suspend fun parseForPrefetch(url: String): ArticlePrefetchParseResult {
+        logger.d { "Parsing with Klead (prefetch): $url" }
+        return try {
+            when (val retrieved = htmlRetriever.retrieveResult(url)) {
+                is HtmlRetrievalResult.Content -> {
+                    val extracted = parseHtml(retrieved.html, url)?.takeIf { it.isNotBlank() }
+                    if (extracted != null) {
+                        ArticlePrefetchParseResult(extractedHtml = extracted, rawHtml = null)
+                    } else {
+                        ArticlePrefetchParseResult(extractedHtml = null, rawHtml = retrieved.html)
+                    }
+                }
+                is HtmlRetrievalResult.Challenge, HtmlRetrievalResult.Failed ->
+                    ArticlePrefetchParseResult(extractedHtml = null, rawHtml = null)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.d(e) { "Error parsing with Klead (prefetch): $url" }
+            ArticlePrefetchParseResult(extractedHtml = null, rawHtml = null)
+        }
+    }
 
     override suspend fun parseResult(url: String): ArticleParseResult {
         logger.d { "Parsing with Klead: $url" }

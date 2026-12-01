@@ -56,20 +56,31 @@ internal fun LoadImagesButton(onClick: () -> Unit) {
 /**
  * Applies the block to a reader WebView. Safe to call on every recomposition: it only acts on a change.
  *
- * @param localPage true for reader mode, whose page is handed to the WebView as text: everything
- *   it would fetch is an image, a video or an embed, so all network loads are blocked. False for
- *   the original website, which has to come from the network: only its images are blocked.
+ * fork (Phase 4n): on local reader pages (`localPage = true`), network blocking is enforced by
+ * `ReaderCacheWebViewClient.shouldInterceptRequest()` so cached images still render offline and
+ * on mobile connections. Calling this logs state changes and triggers `RELOAD_MEDIA_JS` when the
+ * user taps "画像を読み込む" to unblock uncached media.
  */
 internal fun WebView.applyMediaBlock(blocked: Boolean, localPage: Boolean) {
+    if (localPage) {
+        val previous = getTag(TAG_LOCAL_MEDIA_BLOCKED) as? Boolean
+        if (previous == blocked) return
+        setTag(TAG_LOCAL_MEDIA_BLOCKED, blocked)
+        // Ensure WebView always invokes shouldInterceptRequest() so disk-cached images are served.
+        settings.blockNetworkImage = false
+        settings.blockNetworkLoads = false
+        Logger.withTag("DataUse").i { "reader media: blocked=$blocked local_page=true" }
+        if (previous == true && !blocked) evaluateJavascript(RELOAD_MEDIA_JS, null)
+        return
+    }
     val settings = settings
     val wasBlocked = settings.blockNetworkImage
-    if (wasBlocked == blocked && (!localPage || settings.blockNetworkLoads == blocked)) return
+    if (wasBlocked == blocked) return
     settings.blockNetworkImage = blocked
-    if (localPage) settings.blockNetworkLoads = blocked
-    Logger.withTag("DataUse").i { "reader media: blocked=$blocked local_page=$localPage" }
-    // Images that were only held back start by themselves; what already failed is asked for again.
-    if (wasBlocked && !blocked && localPage) evaluateJavascript(RELOAD_MEDIA_JS, null)
+    Logger.withTag("DataUse").i { "reader media: blocked=$blocked local_page=false" }
 }
+
+private const val TAG_LOCAL_MEDIA_BLOCKED = 0x4646_4D42
 
 private const val RELOAD_MEDIA_JS = """
 (function () {

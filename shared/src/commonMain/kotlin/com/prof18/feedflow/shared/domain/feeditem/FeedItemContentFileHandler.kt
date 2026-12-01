@@ -10,6 +10,11 @@ interface FeedItemContentFileHandler {
     suspend fun deleteFeedItemContent(feedItemId: String)
     suspend fun clearAllContent()
 
+    // fork (Phase 4n): raw web page HTML cached when reader extraction fails, for offline fallback view.
+    suspend fun saveRawWebHtml(feedItemId: String, html: String) {}
+    suspend fun loadRawWebHtml(feedItemId: String): String? = null
+    suspend fun hasRawWebHtml(feedItemId: String): Boolean = false
+
     /** Writes [content] next to the article file without replacing it; null when the write failed. */
     suspend fun stageContent(feedItemId: String, content: String): StagedReaderContent?
 
