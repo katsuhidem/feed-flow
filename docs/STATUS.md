@@ -1,9 +1,23 @@
 # STATUS
 
-最終更新: 2026-11-24(エージェント。方針改定の docs/detach-upstream は main にマージ済み。次は Phase 4 の項目から、使ってみて不足を感じたものに着手する)
+最終更新: 2026-12-01(エージェント。Phase 4l 実ビューによる記事間スワイプを実装し、単体テスト・ビルド・Fold8 閉じた画面での録画確認まで完了。人の指での確認と main マージ待ち)
 
 ## 現在地
 
+- フェーズ: Phase 4l(実ビューによる記事間スワイプ)の実装と自動・実機確認が完了(2026-12-01、ブランチ `phase/4l`、`docs/detach-upstream` 先頭 `a8e94dda1` から作成)。計画は `docs/PLAN.md`「Phase 4l」(人が推奨案を承認)
+  - 実装:
+    - `shared/.../presentation/ReaderModeViewModel.kt` / `Koin.kt`: 前・現在・次の最大3記事を並列管理する `ReaderPagerWindow` / `ReaderPageSlot` と `beginReadingSession()` / `endReadingSession()` を実装。隣記事は既読化・サイト認証を行わずに先読みし、ローカル未保存の隣記事の Web 取得は `ContentPrefetchGate.allowsPrefetch()` に従う。スワイプ・ボタン移動時はキャッシュ済み `Success` を同期昇格し、失敗状態(`ContentNotAvailable`)はキャッシュ再利用せず再試行する。ブックマーク更新もキャッシュへ反映。不要になった `ReaderNeighbors.kt` を削除
+    - `androidApp/.../readermode/ReaderSwipePager.kt` / `ReaderModeScreen.android.kt`: プレビュー専用部品(`ArticlePreviewPage`、`PageText`、`ReaderPreviewText`、`arriving`)を廃止し、`key(articleId)` による最大3つの実 `ReaderMode`(`WebView`) スロット構成へ刷新。`BoxWithConstraints` + フレーム原子的ハンドオフ(`settledTargetId`)で切替時の白画面・1フレーム戻り・再読み込みを防止。各スロット独立の `WebViewNavigator` / `WebViewJsBridge` を持ち、文字サイズ・行間・フォント変更はマウント中の全ページに即時反映、`FallbackWebView` は現在ページのみマウント、`WebView` 背景色をテーマ色に統一、ツールバー開閉・`swipeTouch` は現在ページ限定
+    - `androidApp/.../translation/ArticleTranslationViewModel.kt`: ページ単位のコマンドストリームと状態管理に対応。オフスクリーンでマウントされた隣記事にもキャッシュ済み本文訳と一覧のタイトル訳を事前反映(LLM 推論は現在ページ限定)
+    - `androidApp/.../datause/ReaderMedia.kt`: 手動で画像読み込みを許可した記事 ID をセットで保持(`ReaderMediaBlockState`)し、全スロットへ独立適用
+  - テスト・ビルド:
+    - `ReaderPagerWindowTest` 4件(先読みと既読分離・キャッシュ再利用、モバイル制限時のローカル保存済み先読みと未保存記事の遅延、オフスクリーン認証の抑止、スワイプ往復でのブックマーク保持)を追加。`:shared:jvmTest` のリーダー・ナビゲーション系 211 件と `:androidApp:testFdroidDebugUnitTest` が全件通過、`:androidApp:assembleFdroidDebug` が成功
+  - 実機(2026-12-01 20:58〜21:03、Fold8 閉じた画面 1248x1972、ダークモード。adb のタップ・スワイプ・画面録画・画面の写し・logcat):
+    - 記事1を開いた直後(48ms 後)に記事2が裏で実ビュー描画完了し、キャッシュ済みのタイトル訳(`title shown article=0006616b4fb5edd7 from=cache`)も反映済み
+    - 画面録画(`swipe_test.mp4`)のコマ確認: 記事1→記事2→記事3→記事2のドラッグ中に隣の本物の WebView(本文・訳題)が並んで動き、切替時の白画面・再読み込み(`page ready` の再発火なし)・ずれ無し
+    - スクロール位置保持: 画像図解のある長文記事(LifeKeeper)を中ほどまでスクロールし、次の記事へスワイプしてすぐ戻ったところ、同じ図解の位置のまま復元された
+    - ツールバーの「次の記事」ボタン(`>`)で記事切替、左端からのスワイプで一覧へ戻り `ArticleTranslation: reader closed: active=false`。crash バッファは空
+  - 未確認(人への確認依頼): 開いた画面での体感、指でのスワイプとコードブロック・表の横スクロールや文字選択との区別、モバイル回線(または検証スイッチ)でのオフスクリーン画像ブロック
 - 方針改定(2026-11-24、ブランチ `docs/detach-upstream`、`phase/4k` 先頭 235d38fc5 から作成)は完了。人が `docs/detach-upstream` を `main` にマージした(`main` と `docs/detach-upstream` は `ce3c5c288` で一致。エージェントが `origin` で確認)。この STATUS の締めのコミットだけが、マージの後に `docs/detach-upstream` に載っている(文書だけ。次のフェーズのブランチはここから切る)。上流とのコンフリクト回避が修正方針を狭めている点を受け、人の承認のうえで上流追従(cherry-pick 前提)の制約を廃止した。`docs/PLAN.md` と `AGENTS.md` を改定し、既存ファイル・ViewModel・UI・DB スキーマも最も素直な設計になるよう直接変更してよい方針にした(`tailnet/`・`translation/` の KMP モジュール分離は iOS 対応と保守性のため維持)。`FORK_CHANGES.md` は Phase 4k までの記録として凍結し、ローカルの `upstream` リモートを削除した。コードの変更はなし
 - フェーズ: Phase 4k(Phase 4i の修正)は完了(2026-11-19)。人が phase/4k を main にマージした(main と phase/4k は 2e96c5c09 で一致。エージェントが origin で確認)。この STATUS の締めのコミットだけが、マージの後に phase/4k に載っている(文書だけ。次のフェーズのブランチはここから切る)。ブランチ phase/4k は phase/4j の先頭 12027f5dc から作成。人の指摘(2026-11-19)「プレビューの方が表示領域の横幅が小さい」(開いた画面で)
   - 原因: ページの本文とタイトルは `max-width: 700px` が文字の幅で、左右の 16px の余白はその外にある(content-box)。プレビューは余白を含めて 700dp に収めていたので、文字の幅が 668dp だった。閉じた画面では 700 に届かないので差が出なかった
@@ -301,15 +315,19 @@
 
 ## 次の作業
 
-1. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
-2. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
-3. 次のフェーズのブランチは、`docs/detach-upstream` の先頭(この STATUS の締めのコミット)から切る
+1. 人が Fold8(開閉両方)で実ビューによるスワイプ体感を試し、問題なければ `phase/4l` を `main` にマージする
+2. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
+3. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
+4. 次のフェーズのブランチは、`phase/4l` のマージ後(または締めのコミット)から切る
 
 ## 人への依頼
 
-- いま依頼していることはありません。日常で使ってみて気づいた点や、次に着手したい項目があれば知らせてください。
+- 実機(Fold8)に最新の debug APK を導入済みです。閉じた画面・開いた画面の両方で記事間のスワイプ体感(隣の実ビューの表示、戻ったときのスクロール位置保持、コードブロックや表の横スクロールとの干渉がないか等)を試して、問題なければ `phase/4l` を `main` にマージしてください。
 
 ## 人からの連絡
+
+- 2026-12-01: Fold8 の USB デバッグを許可した(Mac 側 `adb kill-server && adb start-server` で認識)。
+- 2026-12-01: 詳細記事間のスワイプ移動を、妥協のシンプルビュー(プレビュー)ではなく実ビューにしたい。Phase 4l の推奨設計案を承認。
 
 - 2026-11-24: `docs/detach-upstream` を `main` にマージした。
 - 2026-11-24: 上流追従の制約によりコンフリクトを気にするあまり修正方針が狭まっている点を問題視し、cherry-pick 前提の廃止・既存コードの直接変更の許可・`FORK_CHANGES.md` 凍結・`upstream` リモート削除の方針を承認。
@@ -407,6 +425,8 @@
 - 2026-11-14: URLは端末名ではなく freshrss のサービスにした。それが正になるように計画を書き直す。
 
 ## 判断の記録
+
+- 2026-12-01: Phase 4l でプレビュー方式を廃止し、`ReaderModeViewModel` の3スロット管理(`ReaderPagerWindow`)と `key(articleId)` による実 `WebView` 並置へ刷新した。`ReaderModeViewModel` のキャッシュ再利用は `Success` のみに限定した(`ContentNotAvailable` をキャッシュ再利用すると一時的な取得失敗が再オープン時にリトライされなくなるため)。また `ReaderMode` の HTML 再生成キーから `isBookmarked` を外し、ブックマーク切替で `WebView` が再読み込みされないようにした。
 
 - 2026-11-24: 人の承認により、上流(`prof18/feed-flow`)への cherry-pick 追従前提を廃止し、完全な独立コードベースとして運用する方針に改定した(`docs/PLAN.md`、`AGENTS.md`)。既存ファイル・ViewModel・UI・DB スキーマも含め、衝突回避のために設計を妥協せず直接変更してよい。`tailnet/`・`translation/` などの KMP モジュール分離は Phase 5(iOS 対応)と保守性のため維持する。`FORK_CHANGES.md` は `docs/STATUS.md` や `settings.gradle.kts` からの参照を壊さないよう削除せず、Phase 4k までの履歴として凍結した。ローカルの `upstream` リモートを削除した。
 

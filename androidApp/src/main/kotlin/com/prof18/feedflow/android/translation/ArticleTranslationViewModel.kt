@@ -1,8 +1,5 @@
 package com.prof18.feedflow.android.translation
 
-import kotlinx.coroutines.awaitAll
-import io.github.katsuhidem.translation.TranslationQueue.Priority
-import io.github.katsuhidem.translation.TitleItem
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import co.touchlab.kermit.Logger
@@ -12,8 +9,11 @@ import io.github.katsuhidem.translation.ArticleSession
 import io.github.katsuhidem.translation.BlockState
 import io.github.katsuhidem.translation.BlockUpdate
 import io.github.katsuhidem.translation.ProtectedSpan
+import io.github.katsuhidem.translation.TitleItem
+import io.github.katsuhidem.translation.TranslationQueue.Priority
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -38,13 +38,12 @@ sealed interface ArticleTranslationUi {
 }
 
 /**
- * fork (Phase 3): translation state of the article shown in reader mode,
- * kept apart from the upstream ReaderModeViewModel.
+ * fork (Phase 3 / 4h / 4l): translation state for the reader mode pages.
  *
- * The page and this class talk in messages that carry a session id (new for
- * every listing of the page's blocks) and a run id (new for every
- * translation run). The page drops anything with another id, so results of
- * an earlier article or run cannot show up in the current one.
+ * Manages up to three mounted pages (previous, current, next). Offscreen mounted pages apply
+ * cached body and title translations immediately with zero LLM inference, so translated titles
+ * and cached translations are already visible while swiping. Active body translation and
+ * on-demand title translation only run for the current article.
  */
 class ArticleTranslationViewModel(private val setup: TranslationSetup) : ViewModel() {
     private val log = Logger.withTag("ArticleTranslation")
@@ -56,127 +55,156 @@ class ArticleTranslationViewModel(private val setup: TranslationSetup) : ViewMod
     val debugCheckArticle: StateFlow<Boolean> =
         if (BuildConfig.DEBUG) setup.prefs.debugCheckArticle else MutableStateFlow(false)
 
-    private val commands = Channel<String>(Channel.UNLIMITED)
-
-    /** JavaScript to evaluate in the reader page, in order. */
-    val jsCommands: Flow<String> = commands.receiveAsFlow()
-
     private val ids = AtomicLong(0)
-    private var articleId: String? = null
-    private var pageToken: String? = null
-
-    /** The article whose page last reported itself; the button waits until it is the shown article. */
-    private var pageArticleId: String? = null
-    private var collectTimeout: Job? = null
-    private var title: String? = null
-    private var languageTag: String? = null
-    private var sessionId: String? = null
-    private var session: ArticleSession? = null
-    private var job: Job? = null
-
-    /** fork (Phase 4h): the block of the page that is the article title, when the page has one. */
-    private var titleBlockId: Int? = null
     private val titleOwner = Any()
+    private val pages = mutableMapOf<String, PageState>()
+    private var currentArticleId: String? = null
+
+    private class PageState(
+        val articleId: String,
+        var title: String?,
+        var languageTag: String?,
+    ) {
+        val commands = Channel<String>(Channel.UNLIMITED)
+        val jsCommands: Flow<String> = commands.receiveAsFlow()
+        var pageToken: String? = null
+        var sessionId: String? = null
+        var session: ArticleSession? = null
+        var titleBlockId: Int? = null
+        var job: Job? = null
+        var titleJob: Job? = null
+        var collectTimeout: Job? = null
+        var active: Boolean = false
+        var ui: ArticleTranslationUi = ArticleTranslationUi.Idle
+        var pendingLiveTitle: PendingTitleTranslation? = null
+    }
+
+    private data class PendingTitleTranslation(
+        val blockId: Int,
+        val quotedSessionId: String,
+        val quotedRunId: String,
+    )
 
     /**
-     * True while the user wants this article translated: from a press of
-     * "translate" or "retry" until they stop the run or leave the reader.
-     * A page that reloads meanwhile (theme or inset change) is translated again.
+     * Registers a mounted reader page and returns its per-page JavaScript command stream.
      */
-    private var active = false
+    fun registerPage(articleId: String, title: String?, languageTag: String?): Flow<String> {
+        val page = pages.getOrPut(articleId) { PageState(articleId, title, languageTag) }
+        page.title = title
+        page.languageTag = languageTag
+        return page.jsCommands
+    }
 
-    /**
-     * The reader shows [articleId] (its page may still be loading). A new
-     * article resets the translation state.
-     */
-    fun setArticle(articleId: String, title: String?, languageTag: String?) {
-        this.title = title
-        this.languageTag = languageTag
-        if (articleId == this.articleId) return
-        titleBlockId = null
-        this.articleId = articleId
-        stopRun()
-        session = null
-        sessionId = null
-        active = false
-        _ui.value = ArticleTranslationUi.Idle
+    /** Called when a page leaves the pager's 3-slot window. */
+    fun unregisterPage(articleId: String) {
+        val page = pages.remove(articleId) ?: return
+        stopPageJobs(page)
+        page.commands.close()
+        if (currentArticleId == articleId) {
+            _ui.value = ArticleTranslationUi.Idle
+        }
     }
 
     /**
-     * The reader left the screen. This view model outlives the reader, so
-     * without this an article opened again later would still count as "being
-     * translated" and continue by itself. A running translation is stopped;
-     * what is stored shows again when the article is reopened.
+     * Updates which mounted article is currently visible on screen.
+     * Any running translation on the previous article is stopped so the inference worker is free
+     * for the new article; already-translated DOM blocks stay in place on the previous WebView.
+     */
+    fun setCurrentArticle(articleId: String?) {
+        if (articleId == currentArticleId) return
+        currentArticleId?.let(pages::get)?.let { previous ->
+            if (previous.active) {
+                previous.active = false
+                stopPageJobs(previous)
+                if (previous.ui is ArticleTranslationUi.Translating) {
+                    previous.ui = ArticleTranslationUi.Finished(canRetry = true, modelMissing = false)
+                }
+            } else {
+                previous.titleJob?.cancel()
+                previous.titleJob = null
+            }
+        }
+        currentArticleId = articleId
+        val page = articleId?.let(pages::get)
+        _ui.value = page?.ui ?: ArticleTranslationUi.Idle
+        if (page != null) {
+            val pending = page.pendingLiveTitle
+            if (pending != null) {
+                page.pendingLiveTitle = null
+                launchLiveTitleTranslation(page, pending)
+            }
+        }
+    }
+
+    /**
+     * The reader left the screen. Stops all running translations and clears all mounted pages.
      */
     fun onReaderClosed() {
-        log.d { "reader closed: active=$active" }
-        stopRun()
-        articleId = null
-        pageArticleId = null
-        pageToken = null
-        session = null
-        sessionId = null
-        active = false
+        val hadActive = pages.values.any { it.active }
+        log.d { "reader closed: active=$hadActive" }
+        pages.values.forEach { page ->
+            stopPageJobs(page)
+            page.commands.close()
+        }
+        pages.clear()
+        currentArticleId = null
         _ui.value = ArticleTranslationUi.Idle
     }
 
     /**
-     * The reader page reported itself after loading.
-     *
-     * @param pageToken identifies the loaded document. "Page finished" is
-     *   also signalled without a reload (late images, for example), and the
-     *   page of the previous article answers once more while the next one
-     *   loads. The token last seen means nothing changed: a running
-     *   translation is not restarted, and the old page is never listed under
-     *   the new article.
+     * The reader page for [articleId] reported itself after loading.
      */
-    fun onPageReady(pageToken: String) {
-        if (pageToken == this.pageToken) return
-        log.d { "page ready: active=$active" }
-        this.pageToken = pageToken
-        pageArticleId = articleId
-        stopRun()
-        session = null
-        sessionId = null
-        // Always list the blocks: what the cache already has is shown at once, without a model.
-        // Only a press of the button translates the rest. A reload of the same article
-        // (theme or inset change) gets its translations back the same way.
-        if (active || setup.prefs.enabled.value) collect() else _ui.value = ArticleTranslationUi.Idle
+    fun onPageReady(articleId: String, pageToken: String) {
+        val page = pages[articleId] ?: return
+        if (pageToken == page.pageToken) return
+        log.d { "page ready: article=$articleId active=${page.active}" }
+        page.pageToken = pageToken
+        stopPageJobs(page)
+        page.session = null
+        page.sessionId = null
+        page.titleBlockId = null
+        page.pendingLiveTitle = null
+        if (page.active || setup.prefs.enabled.value) {
+            collect(page)
+        } else {
+            setPageUi(page, ArticleTranslationUi.Idle)
+        }
     }
 
     /** The toolbar button: translate, stop a running translation, or retry what failed. */
     fun onButtonClick() {
-        if (articleId == null || pageArticleId != articleId) {
+        val id = currentArticleId ?: return
+        val page = pages[id]
+        if (page == null || page.pageToken == null) {
             log.d { "button ignored: the page of this article has not reported yet" }
             return
         }
-        when (val state = _ui.value) {
+        when (val state = page.ui) {
             ArticleTranslationUi.Collecting -> Unit
             is ArticleTranslationUi.Translating -> {
-                // Stopped by the user: a reload must not start it again.
-                active = false
-                stopRun()
+                page.active = false
+                stopPageJobs(page)
                 log.i { "run stopped by the user" }
-                _ui.value = ArticleTranslationUi.Finished(canRetry = true, modelMissing = false)
+                setPageUi(page, ArticleTranslationUi.Finished(canRetry = true, modelMissing = false))
             }
             ArticleTranslationUi.Idle -> {
-                active = true
-                if (session == null) collect() else startRun(retryFailed = false)
+                page.active = true
+                if (page.session == null) collect(page) else startRun(page, retryFailed = false)
             }
             is ArticleTranslationUi.Finished -> {
-                active = true
-                if (session == null) collect() else startRun(retryFailed = state.canRetry)
+                page.active = true
+                if (page.session == null) collect(page) else startRun(page, retryFailed = state.canRetry)
             }
         }
     }
 
-    /** The page reported its blocks (JSON from feedflowTranslation.collect). */
-    fun onBlocks(json: String) {
-        val id = articleId ?: return
+    /** The page for [articleId] reported its blocks (JSON from feedflowTranslation.collect). */
+    fun onBlocks(articleId: String, json: String) {
+        val page = pages[articleId] ?: return
         try {
             val message = JSONObject(json)
-            if (message.getString("session") != sessionId) return
-            collectTimeout?.cancel()
+            if (message.getString("session") != page.sessionId) return
+            page.collectTimeout?.cancel()
             val array = message.getJSONArray("blocks")
             val blocks = (0 until array.length()).map { i ->
                 val block = array.getJSONObject(i)
@@ -190,54 +218,64 @@ class ArticleTranslationViewModel(private val setup: TranslationSetup) : ViewMod
                     },
                 )
             }
-            session = setup.articleTranslator.open(id, title, blocks, languageTag)
-            titleBlockId = blocks.firstOrNull()?.takeIf { sameText(it.text, title) }?.id
-            startRun(retryFailed = false, cachedOnly = !active)
+            page.session = setup.articleTranslator.open(articleId, page.title, blocks, page.languageTag)
+            page.titleBlockId = blocks.firstOrNull()?.takeIf { sameText(it.text, page.title) }?.id
+            val runFull = articleId == currentArticleId && page.active
+            startRun(page, retryFailed = false, cachedOnly = !runFull)
         } catch (e: Exception) {
             log.w(e) { "could not read the page's blocks" }
-            _ui.value = ArticleTranslationUi.Idle
+            setPageUi(page, ArticleTranslationUi.Idle)
         }
     }
 
-    private fun collect() {
+    private fun collect(page: PageState) {
         val newSession = "s${ids.incrementAndGet()}"
-        sessionId = newSession
-        session = null
-        _ui.value = ArticleTranslationUi.Collecting
-        commands.trySend("window.feedflowTranslation && window.feedflowTranslation.collect(${JSONObject.quote(newSession)});")
-        // If the page never answers, give the button back.
-        collectTimeout?.cancel()
-        collectTimeout = viewModelScope.launch {
+        page.sessionId = newSession
+        page.session = null
+        setPageUi(page, ArticleTranslationUi.Collecting)
+        page.commands.trySend(
+            "window.feedflowTranslation && window.feedflowTranslation.collect(${JSONObject.quote(newSession)});",
+        )
+        page.collectTimeout?.cancel()
+        page.collectTimeout = viewModelScope.launch {
             delay(COLLECT_TIMEOUT_MILLIS)
-            if (sessionId == newSession && session == null && _ui.value == ArticleTranslationUi.Collecting) {
+            if (pages[page.articleId] === page &&
+                page.sessionId == newSession &&
+                page.session == null &&
+                page.ui == ArticleTranslationUi.Collecting
+            ) {
                 log.w { "the page did not report its blocks" }
-                _ui.value = ArticleTranslationUi.Idle
+                setPageUi(page, ArticleTranslationUi.Idle)
             }
         }
     }
 
-    private fun startRun(retryFailed: Boolean, cachedOnly: Boolean = false) {
-        val current = session ?: return
-        val sid = sessionId ?: return
-        stopRun()
+    private fun startRun(page: PageState, retryFailed: Boolean, cachedOnly: Boolean = false) {
+        val current = page.session ?: return
+        val sid = page.sessionId ?: return
+        page.job?.cancel()
+        page.job = null
+        page.titleJob?.cancel()
+        page.titleJob = null
+        page.pendingLiveTitle = null
         val runId = "r${ids.incrementAndGet()}"
         val s = JSONObject.quote(sid)
         val r = JSONObject.quote(runId)
-        commands.trySend("window.feedflowTranslation.beginRun($s, $r);")
-        if (!cachedOnly) _ui.value = ArticleTranslationUi.Translating(0, 0)
-        job = viewModelScope.launch {
+        page.commands.trySend("window.feedflowTranslation.beginRun($s, $r);")
+        if (!cachedOnly) setPageUi(page, ArticleTranslationUi.Translating(0, 0))
+        page.job = viewModelScope.launch {
             val progress = launch {
                 current.states.collect { states ->
                     val total = states.values.count { it != BlockState.SKIPPED }
                     val done = states.values.count { it == BlockState.DONE }
-                    if (_ui.value is ArticleTranslationUi.Translating) {
-                        _ui.value = ArticleTranslationUi.Translating(done, total)
+                    if (page.ui is ArticleTranslationUi.Translating) {
+                        setPageUi(page, ArticleTranslationUi.Translating(done, total))
                     }
                 }
             }
             try {
                 val summary = current.run(retryFailed, cachedOnly) { update ->
-                    commands.trySend(
+                    page.commands.trySend(
                         when (update) {
                             is BlockUpdate.Partial ->
                                 "window.feedflowTranslation.apply($s, $r, ${update.blockId}, ${JSONObject.quote(update.text)}, true);"
@@ -249,56 +287,95 @@ class ArticleTranslationViewModel(private val setup: TranslationSetup) : ViewMod
                     )
                 }
                 log.i {
-                    "run cachedOnly=$cachedOnly done=${summary.done} failed=${summary.failed} interrupted=${summary.interrupted} " +
+                    "run article=${page.articleId} cachedOnly=$cachedOnly done=${summary.done} " +
+                        "failed=${summary.failed} interrupted=${summary.interrupted} " +
                         "skipped=${summary.skipped} modelMissing=${summary.modelMissing}"
                 }
-                _ui.value = if (cachedOnly) {
-                    // Shown from the cache on opening; the button still offers to translate (the rest).
-                    ArticleTranslationUi.Idle
-                } else {
-                    ArticleTranslationUi.Finished(summary.canRetry || summary.modelMissing, summary.modelMissing)
-                }
-                // fork (Phase 4h): on opening, show the title translation of the article list
-                val titleBlock = titleBlockId
+                setPageUi(
+                    page,
+                    if (cachedOnly) {
+                        ArticleTranslationUi.Idle
+                    } else {
+                        ArticleTranslationUi.Finished(summary.canRetry || summary.modelMissing, summary.modelMissing)
+                    },
+                )
+                // fork (Phase 4h / 4l): apply cached list title translation on every mounted page;
+                // only run live title inference when this page is the current article.
+                val titleBlock = page.titleBlockId
                 if (cachedOnly && titleBlock != null && current.states.value[titleBlock] != BlockState.DONE) {
-                    showListTitleTranslation(titleBlock, s, r)
+                    val allowInference = page.articleId == currentArticleId
+                    showListTitleTranslation(page, PendingTitleTranslation(titleBlock, s, r), allowInference)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 log.w(e) { "translation run failed" }
-                _ui.value = ArticleTranslationUi.Finished(canRetry = true, modelMissing = false)
+                setPageUi(page, ArticleTranslationUi.Finished(canRetry = true, modelMissing = false))
             } finally {
                 progress.cancel()
             }
         }
     }
 
-    /**
-     * fork (Phase 4h): puts the title translation used in the article list under the title,
-     * translating the title first when it has none yet. Same decision as the list (feed setting,
-     * feed language), and the same cache keys, so no language tag is passed (the list passes none).
-     */
-    private suspend fun showListTitleTranslation(blockId: Int, s: String, r: String) {
-        val id = articleId ?: return
-        val text = title?.takeIf { it.isNotBlank() } ?: return
+    private fun launchLiveTitleTranslation(page: PageState, pending: PendingTitleTranslation) {
+        page.titleJob?.cancel()
+        page.titleJob = viewModelScope.launch {
+            showListTitleTranslation(page, pending, allowInference = true)
+        }
+    }
+
+    private suspend fun showListTitleTranslation(
+        page: PageState,
+        pending: PendingTitleTranslation,
+        allowInference: Boolean,
+    ) {
+        val id = page.articleId
+        val text = page.title?.takeIf { it.isNotBlank() } ?: return
         if (!setup.prefs.enabled.value) return
         val feedId = setup.feedIdOf(id) ?: return
         val item = TitleItem(urlHash = id, title = text, feedId = feedId)
         var translated = setup.titleTranslator.lookup(listOf(item))[id]
         val from = if (translated != null) "cache" else "translated"
         if (translated == null) {
-            val pending = setup.titleTranslator.request(listOf(item), owner = titleOwner, priority = Priority.VISIBLE)
-            if (pending.isEmpty()) {
+            if (!allowInference) {
+                // Defer LLM inference until the user actually swipes onto this page.
+                page.pendingLiveTitle = pending
+                return
+            }
+            val pendingRequests = setup.titleTranslator.request(
+                listOf(item),
+                owner = titleOwner,
+                priority = Priority.VISIBLE,
+            )
+            if (pendingRequests.isEmpty()) {
                 log.d { "title: nothing to show (not translated for this feed or no model)" }
                 return
             }
-            pending.awaitAll()
+            pendingRequests.awaitAll()
             translated = setup.titleTranslator.lookup(listOf(item))[id]
         }
-        if (translated == null || articleId != id) return
-        commands.trySend("window.feedflowTranslation.apply($s, $r, $blockId, ${JSONObject.quote(translated)}, false);")
-        log.i { "title shown from=$from" }
+        if (translated == null || pages[id] !== page) return
+        page.commands.trySend(
+            "window.feedflowTranslation.apply(${pending.quotedSessionId}, ${pending.quotedRunId}, " +
+                "${pending.blockId}, ${JSONObject.quote(translated)}, false);",
+        )
+        log.i { "title shown article=$id from=$from" }
+    }
+
+    private fun setPageUi(page: PageState, state: ArticleTranslationUi) {
+        page.ui = state
+        if (currentArticleId == page.articleId) {
+            _ui.value = state
+        }
+    }
+
+    private fun stopPageJobs(page: PageState) {
+        page.job?.cancel()
+        page.job = null
+        page.titleJob?.cancel()
+        page.titleJob = null
+        page.collectTimeout?.cancel()
+        page.collectTimeout = null
     }
 
     private fun sameText(a: String, b: String?): Boolean {
@@ -306,14 +383,9 @@ class ArticleTranslationViewModel(private val setup: TranslationSetup) : ViewMod
         return b != null && norm(a) == norm(b)
     }
 
-    /** Stops the running translation. Only this screen's requests are cancelled. */
-    private fun stopRun() {
-        job?.cancel()
-        job = null
-    }
-
     override fun onCleared() {
-        stopRun()
+        pages.values.forEach { stopPageJobs(it) }
+        pages.clear()
     }
 
     private companion object {

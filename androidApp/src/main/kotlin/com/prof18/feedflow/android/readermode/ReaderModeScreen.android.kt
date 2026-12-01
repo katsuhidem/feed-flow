@@ -4,7 +4,6 @@ import co.touchlab.kermit.Logger
 import com.prof18.feedflow.android.translation.ArticleTranslationViewModel
 import com.prof18.feedflow.android.datause.DataUseSetup
 import com.prof18.feedflow.android.notion.canShareToNotion
-import com.prof18.feedflow.shared.domain.feed.ReaderNeighbors
 import com.prof18.feedflow.android.notion.shareToNotion
 import com.prof18.feedflow.android.datause.LoadImagesButton
 import com.prof18.feedflow.android.datause.applyMediaBlock
@@ -81,7 +80,6 @@ import com.multiplatform.webview.web.WebViewNavigator
 import com.multiplatform.webview.web.rememberWebViewNavigator
 import com.multiplatform.webview.web.rememberWebViewState
 import com.multiplatform.webview.web.rememberWebViewStateWithHTMLData
-import com.prof18.feedflow.android.ui.readermode.rememberReaderFontFamily
 import com.prof18.feedflow.android.AudioUrlOpener
 import com.prof18.feedflow.android.BrowserManager
 import com.prof18.feedflow.android.audio.AndroidAudioPlayer
@@ -170,30 +168,45 @@ internal fun ReaderModeScreen(
     val openAudioExternal: (String) -> Unit = { audioUrl ->
         audioPlayer.openExternal(context, audioUrlOpener, audioUrl, strings.audioOpenFailed)
     }
-    val navigator = rememberWebViewNavigator()
-    val fontScriptScope = rememberCoroutineScope()
-    val fontScriptJob = remember { mutableStateOf<Job?>(null) }
+    val fallbackNavigator = rememberWebViewNavigator()
     val showingFallbackWebsite = readerModeState.showsFallbackWebsite(verificationState)
-    // fork (Phase 4i): articles side by side while swiping
+    // fork (Phase 4l): up to three real reader pages side by side while swiping
+    val pagerWindow by readerModeViewModel.pagerWindowState.collectAsStateWithLifecycle()
     val swipeState = remember { ReaderSwipeState() }
-    val readerNeighbors = koinInject<ReaderNeighbors>()
-    DisposableEffect(readerNeighbors) {
-        readerNeighbors.beginReadingSession()
-        onDispose { readerNeighbors.endReadingSession() }
+    val activity = LocalActivity.current
+    DisposableEffect(readerModeViewModel, translationViewModel) {
+        readerModeViewModel.beginReadingSession()
+        onDispose {
+            // Not when the activity is only being recreated (dark mode / fold): the session stays open.
+            if (activity?.isChangingConfigurations != true) {
+                readerModeViewModel.endReadingSession()
+                translationViewModel.onReaderClosed()
+            }
+        }
     }
-    var shownPageId by remember { mutableStateOf<String?>(null) }
-    // fork (Phase 4a): images and video are held back on mobile connections until the user asks for them
+    val checkArticle by translationViewModel.debugCheckArticle.collectAsStateWithLifecycle()
+    val currentArticleId = pagerWindow.current?.articleId
+    val currentTranslationId = when {
+        readerModeState !is ReaderModeState.Success || showingFallbackWebsite -> null
+        checkArticle -> TranslationDebug.ARTICLE_ID
+        else -> readerModeState.readerModeData.id.id
+    }
+    LaunchedEffect(translationViewModel, currentTranslationId) {
+        translationViewModel.setCurrentArticle(currentTranslationId)
+    }
+    // fork (Phase 4a / 4l): images and video are held back per article on mobile connections
     val dataUse = koinInject<DataUseSetup>()
-    val mediaBlock = rememberReaderMediaBlock(
-        setup = dataUse,
-        articleKey = when (readerModeState) {
-            is ReaderModeState.Success -> readerModeState.readerModeData.id.id
-            is ReaderModeState.ContentNotAvailable -> readerModeState.url.takeIf { showingFallbackWebsite }
-            else -> null
-        },
-    )
+    val mediaBlock = rememberReaderMediaBlock(setup = dataUse)
+    val currentMediaKey = when (readerModeState) {
+        is ReaderModeState.Success -> readerModeState.readerModeData.id.id
+        is ReaderModeState.ContentNotAvailable -> readerModeState.url.takeIf { showingFallbackWebsite }
+        else -> null
+    }
     var fullscreenImageUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var toolbarExpanded by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(currentArticleId) {
+        toolbarExpanded = true
+    }
     val toolbarHeightPx = remember { MutableStateFlow(0) }
     var verificationDialogUrl by remember { mutableStateOf<String?>(null) }
     SideEffect(verificationState.verificationUrl, verificationAvailable) {
@@ -210,15 +223,17 @@ internal fun ReaderModeScreen(
                         navigateReaderBack(
                             state = readerModeState,
                             // A pending verification replaces the fallback website, so Back leaves the reader.
-                            canGoBack = navigator.canGoBack && verificationState.verificationUrl == null,
-                            navigateHistory = navigator::navigateBack,
+                            canGoBack = fallbackNavigator.canGoBack && verificationState.verificationUrl == null,
+                            navigateHistory = fallbackNavigator::navigateBack,
                             leaveReader = navigateBack,
                         )
                     },
                     isDetailFullscreen = isDetailFullscreen,
                     onToggleDetailFullscreen = onToggleDetailFullscreen,
                     actions = {
-                        if (mediaBlock.blocked) LoadImagesButton(mediaBlock.load)
+                        if (mediaBlock.isBlocked(currentMediaKey)) {
+                            LoadImagesButton { currentMediaKey?.let(mediaBlock::allow) }
+                        }
                         if (readerModeState is ReaderModeState.Success && !showingFallbackWebsite) {
                             ArticleTranslationButton(translationUi, translationViewModel::onButtonClick)
                         }
@@ -304,33 +319,16 @@ internal fun ReaderModeScreen(
                                 browserManager.openUrlWithFavoriteBrowser(commentsUrl, context)
                             }
                         },
-                        onFontSizeChange = { newFontSize ->
-                            navigator.evaluateJavaScript(readerFontSizeJs(newFontSize))
-                            onUpdateFontSize(newFontSize)
-                        },
+                        onFontSizeChange = onUpdateFontSize,
                         lineHeight = lineHeight,
-                        onLineHeightChange = { newLineHeight ->
-                            navigator.evaluateJavaScript(readerLineHeightJs(newLineHeight))
-                            onUpdateLineHeight(newLineHeight)
-                        },
+                        onLineHeightChange = onUpdateLineHeight,
                         titleFontSize = titleFontSize,
-                        onTitleFontSizeChange = { newTitleFontSize ->
-                            navigator.evaluateJavaScript(readerTitleFontSizeJs(newTitleFontSize))
-                            onUpdateTitleFontSize(newTitleFontSize)
-                        },
+                        onTitleFontSizeChange = onUpdateTitleFontSize,
                         headlineFont = headlineFont,
                         bodyFont = bodyFont,
                         onFontFamiliesChange = { headline, body ->
                             onUpdateHeadlineFont(headline)
                             onUpdateBodyFont(body)
-                            // Building the script reads uncached font files; a newer choice cancels an older one.
-                            fontScriptJob.value?.cancel()
-                            fontScriptJob.value = fontScriptScope.launch {
-                                val script = withContext(Dispatchers.Default) {
-                                    readerFontFamilyJs(bodyFont = body, headlineFont = headline)
-                                }
-                                navigator.evaluateJavaScript(script)
-                            }
                         },
                         onBookmarkClick = onBookmarkClick,
                         onToggleContentSource = onToggleContentSource,
@@ -348,96 +346,86 @@ internal fun ReaderModeScreen(
                     )
                 }
 
-                // fork (Phase 4i): the article and its neighbours side by side while swiping
+                // fork (Phase 4l): up to three real reader views side by side while swiping
                 ReaderSwipePager(
-                    currentId = (readerModeState as? ReaderModeState.Success)?.readerModeData?.id?.id,
-                    shownId = shownPageId,
-                    enabled = readerModeState is ReaderModeState.Success && !showingFallbackWebsite,
+                    window = pagerWindow,
+                    enabled = !showingFallbackWebsite,
+                    waitForPageVerdict = readerModeState is ReaderModeState.Success,
                     swipeState = swipeState,
-                    neighbors = readerNeighbors,
-                    contentPadding = contentPadding,
-                    text = ReaderPreviewText(
-                        fontSize = fontSize,
-                        lineHeightStep = lineHeight,
-                        titleFontSize = titleFontSize,
-                        bodyFont = rememberReaderFontFamily(bodyFont),
-                        headlineFont = rememberReaderFontFamily(headlineFont),
-                    ),
                     onNavigate = { next -> if (next) onNavigateToNext() else onNavigateToPrevious() },
-                ) {
-                when (readerModeState) {
-                    is ReaderModeState.ContentNotAvailable -> {
-                        ReaderFallbackContent(
-                            url = readerModeState.url,
-                            showingFallbackWebsite = showingFallbackWebsite,
-                            mediaBlocked = mediaBlock.blocked,
-                            hasAudioPlayer = audioState.episode != null,
-                            toolbarHeightPx = toolbarHeightPx,
-                            contentPadding = contentPadding,
-                            navigator = navigator,
-                            openInBrowser = { url ->
-                                browserManager.openUrlWithFavoriteBrowser(url, context, preferAppHandler = false)
-                            },
-                            openDownload = { url -> browserManager.openUrlWithFavoriteBrowser(url, context) },
-                        )
-                    }
+                    emptyContent = { ReaderLoadingPage(contentPadding) },
+                ) { slot ->
+                    when (val slotState = slot.state) {
+                        is ReaderModeState.ContentNotAvailable -> {
+                            if (slot.isCurrent) {
+                                ReaderFallbackContent(
+                                    url = slotState.url,
+                                    showingFallbackWebsite = showingFallbackWebsite,
+                                    mediaBlocked = mediaBlock.isBlocked(slotState.url.takeIf { showingFallbackWebsite }),
+                                    hasAudioPlayer = audioState.episode != null,
+                                    toolbarHeightPx = toolbarHeightPx,
+                                    contentPadding = contentPadding,
+                                    navigator = fallbackNavigator,
+                                    openInBrowser = { url ->
+                                        browserManager.openUrlWithFavoriteBrowser(url, context, preferAppHandler = false)
+                                    },
+                                    openDownload = { url -> browserManager.openUrlWithFavoriteBrowser(url, context) },
+                                )
+                            } else {
+                                // Defer external website WebView until this page becomes current.
+                                ReaderLoadingPage(contentPadding)
+                            }
+                        }
 
-                    ReaderModeState.Loading -> {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .padding(contentPadding)
-                                .fillMaxSize(),
-                        ) {
-                            CircularProgressIndicator()
+                        ReaderModeState.Loading -> {
+                            ReaderLoadingPage(contentPadding)
+                        }
+
+                        is ReaderModeState.Success -> {
+                            ReaderMode(
+                                isCurrent = slot.isCurrent,
+                                fontSize = fontSize,
+                                lineHeight = lineHeight,
+                                titleFontSize = titleFontSize,
+                                headlineFont = headlineFont,
+                                bodyFont = bodyFont,
+                                readerModeState = slotState,
+                                translation = translationViewModel,
+                                mediaBlocked = mediaBlock.isBlocked(slot.articleId),
+                                onSwipeTouch = { blocked ->
+                                    if (slot.isCurrent) swipeState.onPageTouch(blocked)
+                                },
+                                openInBrowser = { url ->
+                                    if (isValidUrl(url)) {
+                                        browserManager.openUrlWithFavoriteBrowser(url, context)
+                                    }
+                                },
+                                onImageClick = { imageUrl ->
+                                    if (imageUrl.isNotBlank()) {
+                                        // fork (Phase 4a): an image opened by hand loads on any connection
+                                        dataUse.allowImage(imageUrl)
+                                        fullscreenImageUrl = imageUrl
+                                    }
+                                },
+                                onOpenAudio = openAudioExternal,
+                                isAudioPlaying = audioState.isPlayingItem(slotState.readerModeData.id.id),
+                                toolbarHeightPx = toolbarHeightPx,
+                                onPlayAudio = {
+                                    audioPlayer.playReaderEpisode(
+                                        slotState.readerModeData,
+                                        strings.audioEpisodeUntitled,
+                                    )
+                                },
+                                contentPadding = contentPadding,
+                                themeMode = themeMode,
+                                onExpandToolbar = { if (slot.isCurrent) toolbarExpanded = true },
+                                onCollapseToolbar = { if (slot.isCurrent) toolbarExpanded = false },
+                                modifier = Modifier.testTag(
+                                    ReaderModeE2eIds.article(slotState.readerModeData.id.id),
+                                ),
+                            )
                         }
                     }
-
-                    is ReaderModeState.Success -> {
-                        ReaderMode(
-                            fontSize = fontSize,
-                            lineHeight = lineHeight,
-                            titleFontSize = titleFontSize,
-                            headlineFont = headlineFont,
-                            bodyFont = bodyFont,
-                            readerModeState = readerModeState,
-                            translation = translationViewModel,
-                            mediaBlocked = mediaBlock.blocked,
-                            // fork (Phase 4i)
-                            onSwipeTouch = swipeState::onPageTouch,
-                            onPageShown = { shownPageId = it },
-                            openInBrowser = { url ->
-                                if (isValidUrl(url)) {
-                                    browserManager.openUrlWithFavoriteBrowser(url, context)
-                                }
-                            },
-                            onImageClick = { imageUrl ->
-                                if (imageUrl.isNotBlank()) {
-                                    // fork (Phase 4a): an image opened by hand loads on any connection
-                                    dataUse.allowImage(imageUrl)
-                                    fullscreenImageUrl = imageUrl
-                                }
-                            },
-                            onOpenAudio = openAudioExternal,
-                            isAudioPlaying = audioState.isPlayingItem(readerModeState.readerModeData.id.id),
-                            toolbarHeightPx = toolbarHeightPx,
-                            onPlayAudio = {
-                                audioPlayer.playReaderEpisode(
-                                    readerModeState.readerModeData,
-                                    strings.audioEpisodeUntitled,
-                                )
-                            },
-                            contentPadding = contentPadding,
-                            navigator = navigator,
-                            themeMode = themeMode,
-                            onExpandToolbar = { toolbarExpanded = true },
-                            onCollapseToolbar = { toolbarExpanded = false },
-                            modifier = Modifier.testTag(
-                                ReaderModeE2eIds.article(readerModeState.readerModeData.id.id),
-                            ),
-                        )
-                    }
-                }
                 }
                 if (hasVerificationMessage) {
                     ReaderVerificationMessage(
@@ -691,7 +679,21 @@ private fun FallbackWebView(
 }
 
 @Composable
+private fun ReaderLoadingPage(contentPadding: PaddingValues) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(contentPadding),
+    ) {
+        CircularProgressIndicator()
+    }
+}
+
+@Composable
 private fun ReaderMode(
+    isCurrent: Boolean,
     readerModeState: ReaderModeState.Success,
     themeMode: ThemeMode,
     fontSize: Int,
@@ -706,19 +708,18 @@ private fun ReaderMode(
     isAudioPlaying: Boolean,
     toolbarHeightPx: StateFlow<Int>,
     contentPadding: PaddingValues,
-    navigator: WebViewNavigator,
     onExpandToolbar: () -> Unit,
     onCollapseToolbar: () -> Unit,
     modifier: Modifier = Modifier,
-    // fork (Phase 3)
+    // fork (Phase 3 / 4l)
     translation: ArticleTranslationViewModel? = null,
-    // fork (Phase 4a)
+    // fork (Phase 4a / 4l)
     mediaBlocked: Boolean = false,
-    // fork (Phase 4i): whether a sideways drag from the touched place belongs to the page
+    // fork (Phase 4i / 4l): whether a sideways drag from the touched place belongs to the page
     onSwipeTouch: (blocked: Boolean) -> Unit = {},
-    // fork (Phase 4i): the page of this article has finished loading
-    onPageShown: (articleId: String) -> Unit = {},
 ) {
+    val navigator = rememberWebViewNavigator()
+    val backgroundColorArgb = MaterialTheme.colorScheme.background.toArgb()
     val bodyColor = MaterialTheme.colorScheme.onSurface.toArgb().toHexString().substring(2)
     val linkColor = MaterialTheme.colorScheme.primary.toArgb().toHexString().substring(2)
 
@@ -750,6 +751,7 @@ private fun ReaderMode(
     val latestSwipeTouch by rememberUpdatedState(onSwipeTouch)
     val latestExpand by rememberUpdatedState(onExpandToolbar)
     val latestCollapse by rememberUpdatedState(onCollapseToolbar)
+    val latestIsCurrent by rememberUpdatedState(isCurrent)
 
     @Suppress("MagicNumber")
     val spacerHeightDp = (contentPadding.calculateTopPadding().value - 40f).toInt().coerceAtLeast(0)
@@ -757,12 +759,27 @@ private fun ReaderMode(
     val strings = LocalFeedFlowStrings.current
     val readerModeData = readerModeState.readerModeData
     // The HTML embeds the chosen fonts and is several MB, so build it only when its inputs change.
-    // The text settings are deliberately not keys: changing them restyles the page through JavaScript
-    // without a reload, while any rebuild (theme, insets) reads their current values.
+    // The text settings and bookmark flag are deliberately not keys: typography changes restyle
+    // the page through JavaScript without a reload, and toggling bookmark does not affect HTML.
     // fork (Phase 3): a debug build can show a built-in check article instead (see TranslationDebug).
-    val checkArticle = translation?.debugCheckArticle?.collectAsStateWithLifecycle()?.value == true
+    val checkArticle = isCurrent && translation?.debugCheckArticle?.collectAsStateWithLifecycle()?.value == true
     val shownTitle = if (checkArticle) TranslationDebug.TITLE else readerModeData.title
-    val content = remember(readerModeData, colors, spacerHeightDp, strings, checkArticle) {
+    val shownArticleId = if (checkArticle) TranslationDebug.ARTICLE_ID else readerModeData.id.id
+    val latestShownArticleId by rememberUpdatedState(shownArticleId)
+    val content = remember(
+        readerModeData.id,
+        readerModeData.title,
+        readerModeData.content,
+        readerModeData.imageUrl,
+        readerModeData.siteName,
+        readerModeData.languageTag,
+        readerModeData.audioUrl,
+        readerModeData.audioImageUrl,
+        colors,
+        spacerHeightDp,
+        strings,
+        checkArticle,
+    ) {
         getReaderModeStyledHtml(
             colors = colors,
             content = if (checkArticle) TranslationDebug.ARTICLE_HTML else readerModeData.content,
@@ -834,7 +851,7 @@ private fun ReaderMode(
                 override fun methodName(): String = "imageInterceptor"
             },
         )
-        // fork (Phase 3): the page reports its translation blocks here
+        // fork (Phase 3 / 4l): each mounted page reports its translation blocks under its own id
         jsBridge.register(
             object : IJsMessageHandler {
                 override fun handle(
@@ -843,7 +860,7 @@ private fun ReaderMode(
                     callback: (String) -> Unit,
                 ) {
                     bridgeScope.launch(Dispatchers.Main.immediate) {
-                        translation?.onBlocks(message.params)
+                        translation?.onBlocks(latestShownArticleId, message.params)
                     }
                 }
 
@@ -858,14 +875,14 @@ private fun ReaderMode(
                     callback: (String) -> Unit,
                 ) {
                     bridgeScope.launch(Dispatchers.Main.immediate) {
-                        translation?.onPageReady(pageToken = message.params)
+                        translation?.onPageReady(latestShownArticleId, pageToken = message.params)
                     }
                 }
 
                 override fun methodName(): String = "translationPage"
             },
         )
-        // fork (Phase 4i): at every touch, the page says whether a sideways drag there is its own
+        // fork (Phase 4i / 4l): at every touch, the page says whether a sideways drag there is its own
         jsBridge.register(
             object : IJsMessageHandler {
                 override fun handle(
@@ -886,52 +903,85 @@ private fun ReaderMode(
     // user asks for the images.
     var nativeWebView by remember { mutableStateOf<android.webkit.WebView?>(null) }
     val latestMediaBlocked by rememberUpdatedState(mediaBlocked)
-    SideEffect { nativeWebView?.applyMediaBlock(mediaBlocked, localPage = true) }
+    SideEffect {
+        nativeWebView?.apply {
+            applyMediaBlock(mediaBlocked, localPage = true)
+            setBackgroundColor(backgroundColorArgb)
+            isFocusable = isCurrent
+            isFocusableInTouchMode = isCurrent
+        }
+    }
 
     val state = rememberWebViewStateWithHTMLData(
         data = content,
         baseUrl = readerModeState.readerModeData.baseUrl,
     )
 
-    // fork (Phase 3): tell the translation which article the loaded page shows, and run its commands.
-    val activity = LocalActivity.current
-    DisposableEffect(translation) {
-        onDispose {
-            // Not when the activity is only being recreated (dark mode switch): the article stays open.
-            if (activity?.isChangingConfigurations != true) translation?.onReaderClosed()
-        }
-    }
-    val pageLoaded = state.loadingState is LoadingState.Finished
-    val shownArticleId = if (checkArticle) TranslationDebug.ARTICLE_ID else readerModeData.id.id
-    LaunchedEffect(translation, shownArticleId) {
-        translation?.setArticle(
-            shownArticleId,
-            shownTitle,
-            if (checkArticle) null else readerModeData.languageTag,
+    // fork (Phase 3 / 4l): register this mounted page so cached body & title translations apply
+    // even while offscreen, and active commands route directly to this page's WebView.
+    val pageCommands = remember(translation, shownArticleId) {
+        translation?.registerPage(
+            articleId = shownArticleId,
+            title = shownTitle,
+            languageTag = if (checkArticle) null else readerModeData.languageTag,
         )
     }
+    DisposableEffect(translation, shownArticleId) {
+        onDispose { translation?.unregisterPage(shownArticleId) }
+    }
+    val pageLoaded = state.loadingState is LoadingState.Finished
     LaunchedEffect(translation, pageLoaded, shownArticleId) {
         // The page answers through the "translationPage" handler with a token for the loaded document.
         if (pageLoaded && translation != null) {
             navigator.evaluateJavaScript("window.feedflowTranslation && window.feedflowTranslation.ping();")
         }
     }
-    // fork (Phase 4i): the preview of an article moved to by a swipe stays in front until this
-    LaunchedEffect(pageLoaded, shownArticleId) {
-        if (pageLoaded) onPageShown(shownArticleId)
+    // fork (Phase 4l): live typography updates apply to every mounted page (prev, current, next).
+    var appliedFontSize by remember(content) { mutableIntStateOf(fontSize) }
+    LaunchedEffect(pageLoaded, fontSize) {
+        if (pageLoaded && fontSize != appliedFontSize) {
+            navigator.evaluateJavaScript(readerFontSizeJs(fontSize))
+            appliedFontSize = fontSize
+        }
+    }
+    var appliedLineHeight by remember(content) { mutableIntStateOf(lineHeight) }
+    LaunchedEffect(pageLoaded, lineHeight) {
+        if (pageLoaded && lineHeight != appliedLineHeight) {
+            navigator.evaluateJavaScript(readerLineHeightJs(lineHeight))
+            appliedLineHeight = lineHeight
+        }
+    }
+    var appliedTitleFontSize by remember(content) { mutableIntStateOf(titleFontSize) }
+    LaunchedEffect(pageLoaded, titleFontSize) {
+        if (pageLoaded && titleFontSize != appliedTitleFontSize) {
+            navigator.evaluateJavaScript(readerTitleFontSizeJs(titleFontSize))
+            appliedTitleFontSize = titleFontSize
+        }
+    }
+    var appliedBodyFont by remember(content) { mutableStateOf(bodyFont) }
+    var appliedHeadlineFont by remember(content) { mutableStateOf(headlineFont) }
+    LaunchedEffect(pageLoaded, bodyFont, headlineFont) {
+        if (pageLoaded && (bodyFont != appliedBodyFont || headlineFont != appliedHeadlineFont)) {
+            val script = withContext(Dispatchers.Default) {
+                readerFontFamilyJs(bodyFont = bodyFont, headlineFont = headlineFont)
+            }
+            navigator.evaluateJavaScript(script)
+            appliedBodyFont = bodyFont
+            appliedHeadlineFont = headlineFont
+        }
     }
     // fork (Phase 4i): whether the page found the phone's own font (CSS local()).
-    LaunchedEffect(pageLoaded, shownArticleId, bodyFont, headlineFont) {
+    LaunchedEffect(isCurrent, pageLoaded, shownArticleId, bodyFont, headlineFont) {
         val deviceFont = listOf(headlineFont, bodyFont).firstOrNull { it.isDeviceFont }
-        if (pageLoaded && deviceFont != null) {
+        if (isCurrent && pageLoaded && deviceFont != null) {
             delay(DEVICE_FONT_CHECK_DELAY_MS)
             navigator.evaluateJavaScript(
                 "document.fonts.check('800 16px \"${deviceFont.cssFamilyName}\"', '\u3042')",
             ) { loaded -> Logger.d { "ReaderFont: page device font loaded=$loaded" } }
         }
     }
-    LaunchedEffect(translation) {
-        translation?.jsCommands?.collect { script -> navigator.evaluateJavaScript(script) }
+    LaunchedEffect(pageCommands) {
+        pageCommands?.collect { script -> navigator.evaluateJavaScript(script) }
     }
 
     SideEffect(isAudioPlaying, state.loadingState) {
@@ -960,7 +1010,11 @@ private fun ReaderMode(
     var scrollEventCount by remember { mutableIntStateOf(0) }
 
     val layoutDir = LocalLayoutDirection.current
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         WebView(
             modifier = Modifier
                 .fillMaxSize()
@@ -975,15 +1029,23 @@ private fun ReaderMode(
             onCreated = { webView ->
                 // fork (Phase 4a): set before the article is handed to the WebView
                 webView.applyMediaBlock(latestMediaBlocked, localPage = true)
+                webView.setBackgroundColor(backgroundColorArgb)
+                webView.isFocusable = latestIsCurrent
+                webView.isFocusableInTouchMode = latestIsCurrent
                 nativeWebView = webView
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
                 webView.isVerticalScrollBarEnabled = false
                 webView.setOnScrollChangeListener { _, _, newScrollY, _, oldScrollY ->
-                    val delta = newScrollY - oldScrollY
-                    when {
-                        delta.toFloat() > thresholdPx -> latestCollapse()
-                        delta.toFloat() < -thresholdPx -> latestExpand()
+                    if (latestIsCurrent) {
+                        val delta = newScrollY - oldScrollY
+                        when {
+                            delta.toFloat() > thresholdPx -> latestCollapse()
+                            delta.toFloat() < -thresholdPx -> latestExpand()
+                        }
+                        if (!webView.canScrollVertically(1)) {
+                            latestExpand()
+                        }
                     }
                     scrollY = newScrollY
                     @Suppress("DEPRECATION")
@@ -991,15 +1053,12 @@ private fun ReaderMode(
                     val viewportHeightPx = webView.height
                     scrollRange = contentHeightPx
                     scrollExtent = viewportHeightPx
-                    if (!webView.canScrollVertically(1)) {
-                        latestExpand()
-                    }
                     scrollEventCount++
                 }
             },
         )
 
-        if (scrollRange > scrollExtent) {
+        if (isCurrent && scrollRange > scrollExtent) {
             ScrollbarOverlay(
                 scrollY = scrollY,
                 scrollRange = scrollRange,

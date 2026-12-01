@@ -20,6 +20,7 @@ import com.prof18.feedflow.database.DatabaseHelper
 import com.prof18.feedflow.shared.data.SettingsRepository
 import com.prof18.feedflow.shared.domain.ReaderContentLanguage
 import com.prof18.feedflow.shared.domain.articlereport.ArticleReporter
+import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchGate
 import com.prof18.feedflow.shared.domain.feed.ArticleNavigationRepository
 import com.prof18.feedflow.shared.domain.feed.FeedActionsRepository
 import com.prof18.feedflow.shared.domain.feeditem.ArticleContentParser
@@ -58,6 +59,7 @@ class ReaderModeViewModel internal constructor(
     private val articleReporter: ArticleReporter,
     private val recoveryRepository: FeedRecoveryRepository,
     coordinator: FeedRecoveryCoordinator,
+    private val contentPrefetchGate: ContentPrefetchGate? = null,
 ) : ViewModel() {
 
     val verificationAvailable: Boolean = coordinator.available
@@ -70,6 +72,9 @@ class ReaderModeViewModel internal constructor(
         ReaderModeState.Loading,
     )
     val readerModeState = readerModeMutableState.asStateFlow()
+
+    private val pagerWindowMutableState = MutableStateFlow(ReaderPagerWindow())
+    val pagerWindowState = pagerWindowMutableState.asStateFlow()
 
     val readerFontSettingsState = settingsRepository.readerFontSettingsState
 
@@ -151,11 +156,37 @@ class ReaderModeViewModel internal constructor(
     private var currentShownSource: ShownContentSource? = null
     private var lastRequestedSource: ShownContentSource? = null
 
+    private var isReadingSessionActive = false
+    private var neighborSyncJob: Job? = null
+    private var previousArticleInfo: FeedItemUrlInfo? = null
+    private var nextArticleInfo: FeedItemUrlInfo? = null
+    private val pageCache = mutableMapOf<String, CachedPage>()
+    private val neighborJobs = mutableMapOf<String, Job>()
+    private val neighborTickets = mutableMapOf<String, RecoveryTicket>()
+
+    fun beginReadingSession() {
+        if (!isReadingSessionActive) {
+            isReadingSessionActive = true
+            articleNavigationRepository.beginReadingSession()
+        }
+        updateNavigationFlags()
+        refreshPagerWindow()
+        syncNeighbors()
+    }
+
+    fun endReadingSession() {
+        isReadingSessionActive = false
+        articleNavigationRepository.endReadingSession()
+        clearNeighbors()
+        refreshPagerWindow()
+    }
+
     fun setLoading() {
         loadReaderModeJob?.cancel()
         loadTicket?.revoke()
         loadTicket = null
         readerModeMutableState.value = ReaderModeState.Loading
+        refreshPagerWindow()
     }
 
     fun loadReaderContent(urlInfo: FeedItemUrlInfo) {
@@ -163,8 +194,26 @@ class ReaderModeViewModel internal constructor(
         val effectiveSource = urlInfo.effectiveContentSource()
         val isSameArticle = selectArticle(urlInfo) && lastRequestedSource == effectiveSource
         if (!isSameArticle) {
+            cancelNeighborJob(urlInfo.id)
+            val cached = pageCache[urlInfo.id]
+            val canUseCache = cached != null &&
+                !cached.needsForegroundLoad &&
+                cached.requestedSource == effectiveSource &&
+                cached.state is ReaderModeState.Success
             lastRequestedSource = effectiveSource
-            loadArticleContent(urlInfo, effectiveSource)
+            if (canUseCache) {
+                loadReaderModeJob?.cancel()
+                loadTicket?.revoke()
+                loadTicket = null
+                emitIfStillCurrent(urlInfo.id, cached.state)
+            } else {
+                loadArticleContent(urlInfo, effectiveSource)
+            }
+        } else {
+            refreshPagerWindow()
+        }
+        if (isReadingSessionActive) {
+            syncNeighbors()
         }
     }
 
@@ -230,6 +279,8 @@ class ReaderModeViewModel internal constructor(
 
     fun resetState() {
         loadReaderModeJob?.cancel()
+        clearNeighbors()
+        pageCache.clear()
         currentArticleId = null
         currentShownSource = null
         lastRequestedSource = null
@@ -237,6 +288,7 @@ class ReaderModeViewModel internal constructor(
         canNavigateToPreviousMutableState.value = false
         canNavigateToNextMutableState.value = false
         readerModeMutableState.value = ReaderModeState.Loading
+        pagerWindowMutableState.value = ReaderPagerWindow()
     }
 
     private fun updateNavigationFlags() {
@@ -248,9 +300,9 @@ class ReaderModeViewModel internal constructor(
     private fun loadArticleContent(urlInfo: FeedItemUrlInfo, effectiveSource: ShownContentSource) {
         loadReaderModeJob?.cancel()
         val ticket = replaceLoadTicket()
+        readerModeMutableState.value = ReaderModeState.Loading
+        refreshPagerWindow()
         loadReaderModeJob = viewModelScope.launch {
-            readerModeMutableState.value = ReaderModeState.Loading
-
             val requestedArticleId = urlInfo.id
             val data = if (effectiveSource == ShownContentSource.FEED) {
                 // Feed content preferred; fall back to web parsing when the feed ships no content.
@@ -406,6 +458,7 @@ class ReaderModeViewModel internal constructor(
         loadReaderModeJob?.cancel()
         val ticket = replaceLoadTicket()
         readerModeMutableState.value = ReaderModeState.Loading
+        refreshPagerWindow()
         loadReaderModeJob = viewModelScope.launch {
             val requestedArticleId = urlInfo.id
             val data = when (shownSource) {
@@ -446,6 +499,23 @@ class ReaderModeViewModel internal constructor(
     }
 
     fun updateBookmarkStatus(feedItemId: FeedItemId, bookmarked: Boolean) {
+        val id = feedItemId.id
+        pageCache[id]?.let { cached ->
+            val updatedState = when (val s = cached.state) {
+                is ReaderModeState.Success -> s.copy(readerModeData = s.readerModeData.copy(isBookmarked = bookmarked))
+                is ReaderModeState.ContentNotAvailable -> s.copy(isBookmarked = bookmarked)
+                ReaderModeState.Loading -> s
+            }
+            pageCache[id] = cached.copy(
+                urlInfo = cached.urlInfo.copy(isBookmarked = bookmarked),
+                state = updatedState,
+            )
+            if (currentArticleId == id) {
+                currentArticleMutableState.value = currentArticleMutableState.value?.copy(isBookmarked = bookmarked)
+                readerModeMutableState.value = updatedState
+            }
+            refreshPagerWindow()
+        }
         viewModelScope.launch {
             feedActionsRepository.updateBookmarkStatus(feedItemId, bookmarked)
         }
@@ -455,6 +525,17 @@ class ReaderModeViewModel internal constructor(
         if (currentArticleId == articleId) {
             currentShownSource = (state as? ReaderModeState.Success)?.readerModeData?.shownContentSource
             readerModeMutableState.value = state
+            val info = currentArticleMutableState.value?.takeIf { it.id == articleId }
+            if (info != null) {
+                val source = currentShownSource ?: lastRequestedSource ?: info.effectiveContentSource()
+                pageCache[articleId] = CachedPage(
+                    urlInfo = info,
+                    requestedSource = source,
+                    state = state,
+                    needsForegroundLoad = false,
+                )
+            }
+            refreshPagerWindow()
         }
     }
 
@@ -474,9 +555,16 @@ class ReaderModeViewModel internal constructor(
 
     private fun showFallbackForArticle(urlInfo: FeedItemUrlInfo) {
         loadReaderModeJob?.cancel()
+        loadTicket?.revoke()
+        loadTicket = null
+        cancelNeighborJob(urlInfo.id)
         selectArticle(urlInfo)
         currentShownSource = null
-        readerModeMutableState.value = contentNotAvailableFor(urlInfo)
+        lastRequestedSource = null
+        emitIfStillCurrent(urlInfo.id, contentNotAvailableFor(urlInfo))
+        if (isReadingSessionActive) {
+            syncNeighbors()
+        }
     }
 
     private fun contentNotAvailableFor(urlInfo: FeedItemUrlInfo) = ReaderModeState.ContentNotAvailable(
@@ -493,21 +581,21 @@ class ReaderModeViewModel internal constructor(
     }
 
     fun navigateToNextArticle() {
+        val articleId = currentArticleId ?: run {
+            canNavigateToNextMutableState.value = false
+            return
+        }
+        val source = articleNavigationRepository.listSourceOf(articleId)
+        val preloadedNext = nextArticleInfo?.takeIf { isReadingSessionActive }
+        if (preloadedNext != null) {
+            shiftWindowToNext(preloadedNext)
+            navigateToArticle(preloadedNext, source)
+            return
+        }
         viewModelScope.launch {
-            val articleId = currentArticleId ?: run {
-                canNavigateToNextMutableState.value = false
-                return@launch
-            }
-            val source = articleNavigationRepository.listSourceOf(articleId)
             val nextArticle = articleNavigationRepository.getNextArticle(articleId)?.toFeedItemUrlInfo()
             if (nextArticle != null) {
-                feedActionsRepository.markAsRead(hashSetOf(FeedItemId(nextArticle.id)))
-                if (nextArticle.hasNoUrl() || nextArticle.canOpenWebReaderMode()) {
-                    loadReaderContent(nextArticle)
-                } else {
-                    showFallbackForArticle(nextArticle)
-                }
-                requestReveal(nextArticle.id, source)
+                navigateToArticle(nextArticle, source)
             } else {
                 canNavigateToNextMutableState.value = false
             }
@@ -520,20 +608,247 @@ class ReaderModeViewModel internal constructor(
             return
         }
         val source = articleNavigationRepository.listSourceOf(articleId)
+        val preloadedPrev = previousArticleInfo?.takeIf { isReadingSessionActive }
+        if (preloadedPrev != null) {
+            shiftWindowToPrevious(preloadedPrev)
+            navigateToArticle(preloadedPrev, source)
+            return
+        }
         val prevArticle = articleNavigationRepository.getPreviousArticle(articleId)?.toFeedItemUrlInfo()
         if (prevArticle != null) {
-            viewModelScope.launch {
-                feedActionsRepository.markAsRead(hashSetOf(FeedItemId(prevArticle.id)))
-            }
-            if (prevArticle.hasNoUrl() || prevArticle.canOpenWebReaderMode()) {
-                loadReaderContent(prevArticle)
-            } else {
-                showFallbackForArticle(prevArticle)
-            }
-            requestReveal(prevArticle.id, source)
+            navigateToArticle(prevArticle, source)
         } else {
             canNavigateToPreviousMutableState.value = false
         }
+    }
+
+    private fun shiftWindowToNext(target: FeedItemUrlInfo) {
+        val oldCurrent = currentArticleMutableState.value
+        val evictedId = previousArticleInfo?.id
+        if (evictedId != null && evictedId != target.id && evictedId != oldCurrent?.id) {
+            cancelNeighborJob(evictedId)
+            pageCache.remove(evictedId)
+        }
+        previousArticleInfo = oldCurrent
+        nextArticleInfo = null
+    }
+
+    private fun shiftWindowToPrevious(target: FeedItemUrlInfo) {
+        val oldCurrent = currentArticleMutableState.value
+        val evictedId = nextArticleInfo?.id
+        if (evictedId != null && evictedId != target.id && evictedId != oldCurrent?.id) {
+            cancelNeighborJob(evictedId)
+            pageCache.remove(evictedId)
+        }
+        nextArticleInfo = oldCurrent
+        previousArticleInfo = null
+    }
+
+    private fun navigateToArticle(article: FeedItemUrlInfo, source: ArticleListSource) {
+        viewModelScope.launch {
+            feedActionsRepository.markAsRead(hashSetOf(FeedItemId(article.id)))
+        }
+        if (article.hasNoUrl() || article.canOpenWebReaderMode()) {
+            loadReaderContent(article)
+        } else {
+            showFallbackForArticle(article)
+        }
+        requestReveal(article.id, source)
+    }
+
+    private fun syncNeighbors() {
+        if (!isReadingSessionActive) return
+        val anchorId = currentArticleId ?: return
+        neighborSyncJob?.cancel()
+        neighborSyncJob = viewModelScope.launch {
+            val prevInfo = articleNavigationRepository.getPreviousArticle(anchorId)?.toFeedItemUrlInfo()
+            val nextInfo = articleNavigationRepository.getNextArticle(anchorId)?.toFeedItemUrlInfo()
+            if (currentArticleId != anchorId || !isReadingSessionActive) return@launch
+
+            previousArticleInfo = prevInfo
+            nextArticleInfo = nextInfo
+            canNavigateToPreviousMutableState.value = prevInfo != null
+            canNavigateToNextMutableState.value = nextInfo != null
+
+            val keepIds = setOfNotNull(prevInfo?.id, anchorId, nextInfo?.id)
+            pruneStalePages(keepIds)
+            refreshPagerWindow()
+
+            nextInfo?.let { startNeighborPreload(it) }
+            prevInfo?.let { startNeighborPreload(it) }
+        }
+    }
+
+    private fun startNeighborPreload(urlInfo: FeedItemUrlInfo) {
+        val id = urlInfo.id
+        if (id == currentArticleId) return
+        if (!urlInfo.hasNoUrl() && !urlInfo.canOpenWebReaderMode()) {
+            pageCache[id] = CachedPage(
+                urlInfo = urlInfo,
+                requestedSource = urlInfo.effectiveContentSource(),
+                state = contentNotAvailableFor(urlInfo),
+                needsForegroundLoad = false,
+            )
+            refreshPagerWindow()
+            return
+        }
+        val effectiveSource = urlInfo.effectiveContentSource()
+        val existing = pageCache[id]
+        if (existing != null &&
+            existing.requestedSource == effectiveSource &&
+            (existing.state !is ReaderModeState.Loading || existing.needsForegroundLoad)
+        ) {
+            return
+        }
+        if (neighborJobs[id]?.isActive == true) return
+
+        pageCache[id] = CachedPage(
+            urlInfo = urlInfo,
+            requestedSource = effectiveSource,
+            state = ReaderModeState.Loading,
+            needsForegroundLoad = false,
+        )
+        refreshPagerWindow()
+
+        val ticket = recoveryRepository.issueTicket()
+        neighborTickets.put(id, ticket)?.revoke()
+        neighborJobs[id] = viewModelScope.launch {
+            try {
+                val result = loadNeighborContent(urlInfo, effectiveSource, ticket)
+                if (!isReadingSessionActive || id == currentArticleId) return@launch
+                if (id != previousArticleInfo?.id && id != nextArticleInfo?.id) return@launch
+                pageCache[id] = when (result) {
+                    is NeighborLoadResult.Ready -> CachedPage(
+                        urlInfo = urlInfo,
+                        requestedSource = effectiveSource,
+                        state = result.state,
+                        needsForegroundLoad = false,
+                    )
+                    NeighborLoadResult.Deferred -> CachedPage(
+                        urlInfo = urlInfo,
+                        requestedSource = effectiveSource,
+                        state = ReaderModeState.Loading,
+                        needsForegroundLoad = true,
+                    )
+                }
+                refreshPagerWindow()
+            } finally {
+                neighborTickets.remove(id)?.revoke()
+                neighborJobs.remove(id)
+            }
+        }
+    }
+
+    private suspend fun loadNeighborContent(
+        urlInfo: FeedItemUrlInfo,
+        effectiveSource: ShownContentSource,
+        ticket: RecoveryTicket,
+    ): NeighborLoadResult {
+        if (effectiveSource == ShownContentSource.FEED) {
+            val feedData = loadFeedContent(urlInfo)
+            if (feedData != null) return NeighborLoadResult.Ready(ReaderModeState.Success(feedData))
+            return loadNeighborWebOrFallback(urlInfo, ticket, allowFeedFallback = false)
+        }
+        return loadNeighborWebOrFallback(urlInfo, ticket, allowFeedFallback = true)
+    }
+
+    private suspend fun loadNeighborWebOrFallback(
+        urlInfo: FeedItemUrlInfo,
+        ticket: RecoveryTicket,
+        allowFeedFallback: Boolean,
+    ): NeighborLoadResult {
+        if (urlInfo.canOpenWebReaderMode()) {
+            val cached = feedItemContentFileHandler.loadFeedItemContent(urlInfo.id)
+                ?.takeIf { it.isNotBlank() }
+            if (cached != null) {
+                val data = buildReaderModeData(
+                    urlInfo = urlInfo,
+                    content = cached,
+                    shownContentSource = ShownContentSource.WEB,
+                    canToggleContentSource = hasAvailableFeedContent(urlInfo.id),
+                )
+                return NeighborLoadResult.Ready(ReaderModeState.Success(data))
+            }
+            if (contentPrefetchGate?.allowsPrefetch() == false) {
+                return NeighborLoadResult.Deferred
+            }
+            val result = withTimeoutOrNull(PARSE_TIMEOUT) {
+                readerContentFetcher.fetchForReader(
+                    articleId = urlInfo.id,
+                    url = urlInfo.url,
+                    save = settingsRepository.isSaveItemContentOnOpenEnabled(),
+                    ticket = ticket,
+                )
+            }
+            when (result) {
+                is ReaderFetchResult.Content -> {
+                    val data = buildReaderModeData(
+                        urlInfo = urlInfo,
+                        content = result.content,
+                        shownContentSource = ShownContentSource.WEB,
+                        canToggleContentSource = hasAvailableFeedContent(urlInfo.id),
+                    )
+                    return NeighborLoadResult.Ready(ReaderModeState.Success(data))
+                }
+                is ReaderFetchResult.NeedsVerification -> return NeighborLoadResult.Deferred
+                ReaderFetchResult.Unavailable, null -> Unit
+            }
+        }
+        if (allowFeedFallback) {
+            val feedData = loadFeedContent(urlInfo)
+            if (feedData != null) return NeighborLoadResult.Ready(ReaderModeState.Success(feedData))
+        }
+        return NeighborLoadResult.Ready(contentNotAvailableFor(urlInfo))
+    }
+
+    private fun refreshPagerWindow() {
+        val currentId = currentArticleId
+        val currentSlot = currentId?.let {
+            ReaderPageSlot(
+                articleId = it,
+                state = readerModeMutableState.value,
+                isCurrent = true,
+            )
+        }
+        val prevSlot = previousArticleInfo?.takeIf { it.id != currentId }?.let { info ->
+            ReaderPageSlot(
+                articleId = info.id,
+                state = pageCache[info.id]?.state ?: ReaderModeState.Loading,
+                isCurrent = false,
+            )
+        }
+        val nextSlot = nextArticleInfo?.takeIf { it.id != currentId }?.let { info ->
+            ReaderPageSlot(
+                articleId = info.id,
+                state = pageCache[info.id]?.state ?: ReaderModeState.Loading,
+                isCurrent = false,
+            )
+        }
+        pagerWindowMutableState.value = ReaderPagerWindow(
+            previous = prevSlot,
+            current = currentSlot,
+            next = nextSlot,
+        )
+    }
+
+    private fun pruneStalePages(keepIds: Set<String>) {
+        neighborJobs.keys.filterNot { it in keepIds }.forEach { cancelNeighborJob(it) }
+        pageCache.keys.retainAll(keepIds)
+    }
+
+    private fun cancelNeighborJob(articleId: String) {
+        neighborJobs.remove(articleId)?.cancel()
+        neighborTickets.remove(articleId)?.revoke()
+    }
+
+    private fun clearNeighbors() {
+        neighborSyncJob?.cancel()
+        neighborSyncJob = null
+        neighborJobs.keys.toList().forEach { cancelNeighborJob(it) }
+        previousArticleInfo = null
+        nextArticleInfo = null
+        val keep = currentArticleId
+        if (keep != null) pageCache.keys.retainAll(setOf(keep)) else pageCache.clear()
     }
 
     fun onArticleRevealed(request: ArticleRevealRequest) {
@@ -578,14 +893,42 @@ class ReaderModeViewModel internal constructor(
     }
 
     override fun onCleared() {
+        clearNeighbors()
         loadTicket?.revoke()
         verifyTicket?.revoke()
         super.onCleared()
     }
 
+    private data class CachedPage(
+        val urlInfo: FeedItemUrlInfo,
+        val requestedSource: ShownContentSource,
+        val state: ReaderModeState,
+        val needsForegroundLoad: Boolean = false,
+    )
+
+    private sealed interface NeighborLoadResult {
+        data class Ready(val state: ReaderModeState) : NeighborLoadResult
+        data object Deferred : NeighborLoadResult
+    }
+
     private companion object {
         private val PARSE_TIMEOUT = 20.seconds
     }
+}
+
+data class ReaderPageSlot(
+    val articleId: String,
+    val state: ReaderModeState,
+    val isCurrent: Boolean,
+)
+
+data class ReaderPagerWindow(
+    val previous: ReaderPageSlot? = null,
+    val current: ReaderPageSlot? = null,
+    val next: ReaderPageSlot? = null,
+) {
+    val slots: List<ReaderPageSlot>
+        get() = listOfNotNull(previous, current, next)
 }
 
 data class ReaderVerificationState(

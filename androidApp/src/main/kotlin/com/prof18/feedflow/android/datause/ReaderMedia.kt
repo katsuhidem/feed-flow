@@ -4,6 +4,7 @@ import android.webkit.WebView
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -12,29 +13,36 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
 
 /**
- * fork (Phase 4a): whether the article shown in reader mode may load its
- * images and video, and the action behind the "load images" button.
+ * fork (Phase 4a / 4l): tracks whether reader articles may load images and video on mobile
+ * connections. Kept per reader session as a set of allowed article keys so each mounted page
+ * in the swipe pager respects the setting independently and keeps loaded images when swiping back.
  */
-class ReaderMediaBlock(
-    /** True while this article must not load images or video from the network. */
-    val blocked: Boolean,
-    /** The user asks for the images of this article. */
-    val load: () -> Unit,
-)
+@Stable
+class ReaderMediaBlockState(
+    private val globalBlocked: Boolean,
+    private val allowedKeys: Set<String>,
+    private val onAllow: (String) -> Unit,
+) {
+    /** True while [articleKey] must not load images or video from the network. */
+    fun isBlocked(articleKey: String?): Boolean =
+        globalBlocked && articleKey != null && articleKey !in allowedKeys
 
-/**
- * @param articleKey identifies the shown article (or the page shown in its place); the user's
- *   request to load images holds for that article only and ends when another one is shown
- */
+    /** The user asks for the images of [articleKey]. */
+    fun allow(articleKey: String) {
+        Logger.withTag("DataUse").i { "reader media: load requested" }
+        onAllow(articleKey)
+    }
+}
+
 @Composable
-internal fun rememberReaderMediaBlock(setup: DataUseSetup, articleKey: String?): ReaderMediaBlock {
+internal fun rememberReaderMediaBlock(setup: DataUseSetup): ReaderMediaBlockState {
     val mediaBlocked by setup.mediaBlocked.collectAsStateWithLifecycle()
-    var allowedKey by rememberSaveable { mutableStateOf<String?>(null) }
-    return ReaderMediaBlock(
-        blocked = mediaBlocked && articleKey != null && allowedKey != articleKey,
-        load = {
-            Logger.withTag("DataUse").i { "reader media: load requested" }
-            allowedKey = articleKey
+    var allowedKeys by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    return ReaderMediaBlockState(
+        globalBlocked = mediaBlocked,
+        allowedKeys = allowedKeys.toSet(),
+        onAllow = { key ->
+            if (key !in allowedKeys) allowedKeys = allowedKeys + key
         },
     )
 }
