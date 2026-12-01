@@ -20,7 +20,13 @@ fun getReaderModeStyledHtml(
     bodyFont: ReaderFontFamily = ReaderModeDefaults.BODY_FONT,
     headlineFont: ReaderFontFamily = ReaderModeDefaults.HEADLINE_FONT,
     titleFontSize: Int = ReaderModeDefaults.TITLE_FONT_SIZE,
+    pubDateString: String? = null,
 ): String {
+    val pubDateTag = if (!pubDateString.isNullOrBlank()) {
+        "<div class=\"__pub_date\" translate=\"no\">${pubDateString.escapeHtml()}</div>"
+    } else {
+        ""
+    }
     val titleTag = if (title != null) {
         "<h1>${title.escapeHtml()}</h1>"
     } else {
@@ -53,6 +59,7 @@ fun getReaderModeStyledHtml(
     </head>
     <body>
     $leadingContent
+    $pubDateTag
     $titleTag
     <div id="container">
         <div id="__content">
@@ -368,11 +375,24 @@ h1, h2, h3, h4, h5, h6 {
     font-weight: 800;
 }
 
+body > .__pub_date {
+    font-size: 0.85em;
+    line-height: 1.3;
+    opacity: 0.65;
+    padding: 0 16px;
+    margin: 16px auto 6px auto;
+    max-width: 700px;
+}
+
 body > h1 {
     font-size: ${titleFontSize}px;
     padding: 0 16px;
     margin: 16px auto;
     max-width: 700px;
+}
+
+body > .__pub_date + h1 {
+    margin-top: 0;
 }
 
 img, object, video {

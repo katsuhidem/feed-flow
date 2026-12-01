@@ -14,6 +14,7 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -22,10 +23,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.prof18.feedflow.shared.domain.feed.ArticlePosition
 
 @Composable
 internal fun ReaderModeToolbar(
     navigateBack: () -> Unit,
+    articlePosition: ArticlePosition? = null,
     isDetailFullscreen: Boolean = false,
     onToggleDetailFullscreen: (() -> Unit)? = null,
     // fork (Phase 3): the translate button
@@ -52,7 +55,16 @@ internal fun ReaderModeToolbar(
                 ),
         )
         TopAppBar(
-            title = {},
+            title = {
+                articlePosition?.let { pos ->
+                    Text(
+                        text = "${pos.currentPosition}/${pos.totalArticles}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            },
             navigationIcon = {
                 FilledIconButton(
                     onClick = onToggleDetailFullscreen ?: navigateBack,

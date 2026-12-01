@@ -172,6 +172,7 @@ internal fun ReaderModeScreen(
     val showingFallbackWebsite = readerModeState.showsFallbackWebsite(verificationState)
     // fork (Phase 4l): up to three real reader pages side by side while swiping
     val pagerWindow by readerModeViewModel.pagerWindowState.collectAsStateWithLifecycle()
+    val articlePosition by readerModeViewModel.articlePositionState.collectAsStateWithLifecycle()
     val swipeState = remember { ReaderSwipeState() }
     val activity = LocalActivity.current
     DisposableEffect(readerModeViewModel, translationViewModel) {
@@ -228,6 +229,7 @@ internal fun ReaderModeScreen(
                             leaveReader = navigateBack,
                         )
                     },
+                    articlePosition = articlePosition,
                     isDetailFullscreen = isDetailFullscreen,
                     onToggleDetailFullscreen = onToggleDetailFullscreen,
                     actions = {
@@ -773,6 +775,7 @@ private fun ReaderMode(
         readerModeData.imageUrl,
         readerModeData.siteName,
         readerModeData.languageTag,
+        readerModeData.pubDateString,
         readerModeData.audioUrl,
         readerModeData.audioImageUrl,
         colors,
@@ -793,6 +796,7 @@ private fun ReaderMode(
             leadingContent = "<div id=\"__feedflow_top_spacer\" style=\"height: ${spacerHeightDp}px;\"></div>",
             siteName = readerModeData.siteName,
             languageTag = readerModeData.languageTag,
+            pubDateString = readerModeData.pubDateString,
             audioBanner = AudioEnclosure.validatedUrl(readerModeData.audioUrl)?.let {
                 ReaderAudioBanner(
                     title = readerModeData.title,

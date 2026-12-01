@@ -41,8 +41,12 @@ internal class ArticleNavigationRepository(
 
     fun getArticlePosition(currentArticleId: String): ArticlePosition? {
         val searchList = searchListContaining(currentArticleId)
-            ?: return readingOrderHolding(currentArticleId)?.let { order -> // fork (Phase 4i)
-                ArticlePosition(currentPosition = order.indexOfFirst { it.id == currentArticleId } + 1, totalArticles = order.size)
+            ?: return readingOrderHolding(currentArticleId)?.let { order -> // fork (Phase 4i / 4m)
+                val total = maxOf(order.size, readingOrderTotalCount ?: order.size)
+                ArticlePosition(
+                    currentPosition = order.indexOfFirst { it.id == currentArticleId } + 1,
+                    totalArticles = total,
+                )
             } ?: feedStateRepository.getArticlePosition(currentArticleId)
         val index = searchList.indexOfFirst { it.id == currentArticleId }
         return ArticlePosition(currentPosition = index + 1, totalArticles = searchList.size)
@@ -60,13 +64,21 @@ internal class ArticleNavigationRepository(
      * swiping. Past its end it continues with what the timeline has loaded since.
      */
     private var readingOrder: List<FeedItem>? = null
+    private var readingOrderTotalCount: Int? = null
 
     fun beginReadingSession() {
         readingOrder = feedStateRepository.feedState.value
+        readingOrderTotalCount = null
+    }
+
+    suspend fun refreshReadingOrderTotal() {
+        val order = readingOrder ?: return
+        readingOrderTotalCount = feedStateRepository.countTotalFeedsForSession(order.map { it.id })
     }
 
     fun endReadingSession() {
         readingOrder = null
+        readingOrderTotalCount = null
     }
 
     private fun readingOrderHolding(articleId: String): List<FeedItem>? =

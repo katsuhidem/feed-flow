@@ -2,6 +2,7 @@ package com.prof18.feedflow.shared.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.prof18.feedflow.core.domain.DateFormatter
 import com.prof18.feedflow.core.model.ArticleOpenMode
 import com.prof18.feedflow.core.model.ArticleReportMessage
 import com.prof18.feedflow.core.model.ArticleReportUiState
@@ -17,11 +18,13 @@ import com.prof18.feedflow.core.model.hasNoUrl
 import com.prof18.feedflow.core.model.isReaderMode
 import com.prof18.feedflow.core.model.resolveWith
 import com.prof18.feedflow.database.DatabaseHelper
+import com.prof18.feedflow.shared.data.FeedAppearanceSettingsRepository
 import com.prof18.feedflow.shared.data.SettingsRepository
 import com.prof18.feedflow.shared.domain.ReaderContentLanguage
 import com.prof18.feedflow.shared.domain.articlereport.ArticleReporter
 import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchGate
 import com.prof18.feedflow.shared.domain.feed.ArticleNavigationRepository
+import com.prof18.feedflow.shared.domain.feed.ArticlePosition
 import com.prof18.feedflow.shared.domain.feed.FeedActionsRepository
 import com.prof18.feedflow.shared.domain.feeditem.ArticleContentParser
 import com.prof18.feedflow.shared.domain.feeditem.FeedItemContentFileHandler
@@ -50,6 +53,8 @@ import kotlin.time.Duration.Companion.seconds
 
 class ReaderModeViewModel internal constructor(
     private val settingsRepository: SettingsRepository,
+    private val feedAppearanceSettingsRepository: FeedAppearanceSettingsRepository,
+    private val dateFormatter: DateFormatter,
     private val feedActionsRepository: FeedActionsRepository,
     private val articleContentParser: ArticleContentParser,
     private val readerContentFetcher: ReaderContentFetcher,
@@ -83,6 +88,9 @@ class ReaderModeViewModel internal constructor(
 
     private val canNavigateToNextMutableState = MutableStateFlow(false)
     val canNavigateToNextState = canNavigateToNextMutableState.asStateFlow()
+
+    private val articlePositionMutableState = MutableStateFlow<ArticlePosition?>(null)
+    val articlePositionState = articlePositionMutableState.asStateFlow()
 
     private val currentArticleMutableState = MutableStateFlow<FeedItemUrlInfo?>(null)
     val currentArticleState = currentArticleMutableState.asStateFlow()
@@ -168,6 +176,10 @@ class ReaderModeViewModel internal constructor(
         if (!isReadingSessionActive) {
             isReadingSessionActive = true
             articleNavigationRepository.beginReadingSession()
+            viewModelScope.launch {
+                articleNavigationRepository.refreshReadingOrderTotal()
+                if (isReadingSessionActive) updateNavigationFlags()
+            }
         }
         updateNavigationFlags()
         refreshPagerWindow()
@@ -178,6 +190,7 @@ class ReaderModeViewModel internal constructor(
         isReadingSessionActive = false
         articleNavigationRepository.endReadingSession()
         clearNeighbors()
+        updateNavigationFlags()
         refreshPagerWindow()
     }
 
@@ -287,12 +300,14 @@ class ReaderModeViewModel internal constructor(
         clearSelection()
         canNavigateToPreviousMutableState.value = false
         canNavigateToNextMutableState.value = false
+        articlePositionMutableState.value = null
         readerModeMutableState.value = ReaderModeState.Loading
         pagerWindowMutableState.value = ReaderPagerWindow()
     }
 
     private fun updateNavigationFlags() {
         val position = currentArticleId?.let { articleNavigationRepository.getArticlePosition(it) }
+        articlePositionMutableState.value = position
         canNavigateToPreviousMutableState.value = position != null && position.currentPosition > 1
         canNavigateToNextMutableState.value = position != null && position.currentPosition < position.totalArticles
     }
@@ -438,6 +453,12 @@ class ReaderModeViewModel internal constructor(
         audioUrl = databaseHelper.getFeedItemAudioUrl(urlInfo.id),
         audioImageUrl = databaseHelper.getFeedItemAudioArtwork(urlInfo.id),
         languageTag = ReaderContentLanguage.fromCachedContent(content),
+        pubDateString = databaseHelper.getFeedItemPubDate(urlInfo.id)?.let { millis ->
+            dateFormatter.formatDateForReader(
+                millis = millis,
+                timeFormat = feedAppearanceSettingsRepository.getTimeFormat(),
+            )
+        },
     )
 
     private suspend fun readerImageUrl(urlInfo: FeedItemUrlInfo, source: ShownContentSource): String? {
@@ -667,6 +688,7 @@ class ReaderModeViewModel internal constructor(
 
             previousArticleInfo = prevInfo
             nextArticleInfo = nextInfo
+            updateNavigationFlags()
             canNavigateToPreviousMutableState.value = prevInfo != null
             canNavigateToNextMutableState.value = nextInfo != null
 

@@ -495,6 +495,23 @@ internal class FeedStateRepository(
         )
     }
 
+    suspend fun countTotalFeedsForSession(loadedIds: Collection<String>): Int {
+        val filter = currentFeedFilterMutableState.value
+        val showRead = settingsRepository.getShowReadArticlesTimeline()
+        val matchingCount = databaseHelper.countFeedItems(
+            feedFilter = filter,
+            showReadItems = showRead,
+        )
+        // When showing unread items only, items already loaded into the reading order may have
+        // been marked read right when opened; add them back so total matches the list snapshot.
+        val excludesRead = !showRead && filter != FeedFilter.Bookmarks && filter != FeedFilter.Read
+        return if (excludesRead) {
+            matchingCount + databaseHelper.countReadFeedItemsIn(loadedIds)
+        } else {
+            matchingCount
+        }
+    }
+
     private fun updateFeedState(
         incrementListVersion: Boolean = true,
         transform: (ImmutableList<FeedItem>) -> ImmutableList<FeedItem>,

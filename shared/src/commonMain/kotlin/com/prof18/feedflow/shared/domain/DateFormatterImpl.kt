@@ -825,6 +825,21 @@ class DateFormatterImpl(
         return dateFormatBuilder.format(dateTime)
     }
 
+    override fun formatDateForReader(millis: Long, timeFormat: TimeFormat): String {
+        val instant = Instant.fromEpochMilliseconds(millis)
+        val dateTime = instant.toLocalDateTime(TimeZone.currentSystemDefault())
+        val format = LocalDateTime.Format {
+            year()
+            char('/')
+            monthNumber()
+            char('/')
+            day()
+            char(' ')
+            hourAndMinute(timeFormat)
+        }
+        return format.format(dateTime)
+    }
+
     override fun formatDateForLastRefresh(millis: Long): String {
         val instant = Instant.fromEpochMilliseconds(millis)
         val dateTime = instant.toLocalDateTime(TimeZone.currentSystemDefault())

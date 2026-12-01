@@ -478,4 +478,28 @@ class ReaderModeHtmlAndCssTest {
         assertTrue(html.contains("class=\"__hero\""))
         assertTrue(html.contains("https://example.com/diagram.jpg"))
     }
+
+    @Test
+    fun `pub date renders above title with translate=no and is omitted when null`() {
+        val withDate = getReaderModeStyledHtml(
+            colors = null,
+            content = "<p>Body</p>",
+            fontSize = 18,
+            title = "Sample Title",
+            pubDateString = "2026/12/01 19:00",
+        )
+        val dateIdx = withDate.indexOf("<div class=\"__pub_date\" translate=\"no\">2026/12/01 19:00</div>")
+        val titleIdx = withDate.indexOf("<h1>Sample Title</h1>")
+        assertTrue(dateIdx >= 0, withDate)
+        assertTrue(titleIdx > dateIdx, withDate)
+
+        val withoutDate = getReaderModeStyledHtml(
+            colors = null,
+            content = "<p>Body</p>",
+            fontSize = 18,
+            title = "Sample Title",
+            pubDateString = null,
+        )
+        assertFalse(withoutDate.contains("class=\"__pub_date\""))
+    }
 }

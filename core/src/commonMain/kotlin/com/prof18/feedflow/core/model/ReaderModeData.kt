@@ -19,4 +19,5 @@ data class ReaderModeData(
     val audioUrl: String? = null,
     val audioImageUrl: String? = null,
     val languageTag: String? = null,
+    val pubDateString: String? = null,
 )

@@ -279,4 +279,16 @@ class DateFormatterTest {
         val millis = LocalDateTime(2026, 11, 16, 21, 33, 6).toInstant(timezone).toEpochMilliseconds()
         assertEquals("2026/11/16 21:33:06", dateFormatter.formatDateForLastRefresh(millis))
     }
+
+    // fork (Phase 4m)
+    @Test
+    fun `reader date always includes year with zero-padded month and day`() {
+        val timezone = TimeZone.currentSystemDefault()
+        val millis = LocalDateTime(2026, 12, 1, 19, 0).toInstant(timezone).toEpochMilliseconds()
+        assertEquals("2026/12/01 19:00", dateFormatter.formatDateForReader(millis, TimeFormat.HOURS_24))
+        assertEquals("2026/12/01 7:00 PM", dateFormatter.formatDateForReader(millis, TimeFormat.HOURS_12))
+
+        val singleDigit = LocalDateTime(2025, 7, 8, 9, 5).toInstant(timezone).toEpochMilliseconds()
+        assertEquals("2025/07/08 09:05", dateFormatter.formatDateForReader(singleDigit, TimeFormat.HOURS_24))
+    }
 }

@@ -209,6 +209,40 @@ class DatabaseHelper(
             .executeAsList()
     }
 
+    suspend fun countFeedItems(
+        feedFilter: FeedFilter,
+        showReadItems: Boolean,
+    ): Int = withContext(backgroundDispatcher) {
+        dbRef.feedItemQueries
+            .countFeedsForFilter(
+                feedSourceId = feedFilter.getFeedSourceId(),
+                feedSourceCategoryId = feedFilter.getCategoryId(),
+                isRead = feedFilter.getIsReadFlag(showReadItems),
+                isBookmarked = feedFilter.getBookmarkFlag(),
+                isUncategorized = feedFilter.getIsUncategorized(),
+                isHidden = feedFilter.getIsHiddenFromTimelineFlag(),
+            )
+            .executeAsOne()
+            .toInt()
+    }
+
+    suspend fun getFeedItemPubDate(urlHash: String): Long? = withContext(backgroundDispatcher) {
+        dbRef.feedItemQueries
+            .selectPubDate(urlHash)
+            .executeAsOneOrNull()
+            ?.pub_date
+    }
+
+    suspend fun countReadFeedItemsIn(urlHashes: Collection<String>): Int = withContext(backgroundDispatcher) {
+        if (urlHashes.isEmpty()) return@withContext 0
+        urlHashes.chunked(READ_COUNT_CHUNK_SIZE).sumOf { chunk ->
+            dbRef.feedItemQueries
+                .countReadInIds(chunk)
+                .executeAsOne()
+                .toInt()
+        }
+    }
+
     fun getFeedWidgetItems(
         pageSize: Long,
         filter: WidgetContentFilter = WidgetContentFilter.Timeline,
@@ -2433,5 +2467,6 @@ class DatabaseHelper(
         const val APP_DATABASE_NAME_PROD = "FeedFlowDB"
         const val APP_DATABASE_NAME_DEBUG = "FeedFlowDB-debug"
         private val SLOW_TRANSACTION = 5.seconds
+        private const val READ_COUNT_CHUNK_SIZE = 500
     }
 }

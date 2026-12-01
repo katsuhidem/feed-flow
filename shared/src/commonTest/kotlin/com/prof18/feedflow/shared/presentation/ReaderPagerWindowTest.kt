@@ -192,6 +192,35 @@ class ReaderPagerWindowTest : KoinTestBase() {
             assertTrue(state.readerModeData.isBookmarked)
         }
 
+    @Test
+    fun `reading session reports full filter total including opened read article and formats pub date`() =
+        runTest(testDispatcher) {
+            // Seed 45 items (> 40 page size) so initial readingOrder has 40 while DB has 45.
+            val ids = (1..45).map { "item-$it" }.toTypedArray()
+            val items = seedArticles(*ids)
+
+            // Mark the first article read (as opening from timeline does) before beginning session.
+            databaseHelper.markAsRead(listOf(FeedItemId(items[0].id)))
+
+            viewModel.loadReaderContent(items[0].toUrlInfo())
+            viewModel.beginReadingSession()
+            advanceUntilIdle()
+
+            val pos1 = viewModel.articlePositionState.value
+            assertEquals(1, pos1?.currentPosition)
+            assertEquals(45, pos1?.totalArticles)
+
+            val data = assertIs<ReaderModeState.Success>(viewModel.readerModeState.value).readerModeData
+            assertTrue(!data.pubDateString.isNullOrBlank())
+
+            // Moving next increments position while keeping total fixed at 45.
+            viewModel.navigateToNextArticle()
+            advanceUntilIdle()
+            val pos2 = viewModel.articlePositionState.value
+            assertEquals(2, pos2?.currentPosition)
+            assertEquals(45, pos2?.totalArticles)
+        }
+
     private suspend fun seedArticles(vararg ids: String): List<FeedItem> {
         val feedSource = FeedSource(
             id = "pager-source",

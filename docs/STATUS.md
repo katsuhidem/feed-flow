@@ -1,10 +1,23 @@
 # STATUS
 
-最終更新: 2026-12-01(エージェント。Phase 4l 実ビューによる記事間スワイプを実装し、単体テスト・ビルド・Fold8 閉じた画面での録画確認まで完了。人の指での確認と main マージ待ち)
+最終更新: 2026-12-01(エージェント。人の依頼で phase/4l を main にマージし、Phase 4m リーダーモードの日時表示と記事位置表示を実装・実機確認まで完了。ブランチ phase/4m の確認と main マージ待ち)
 
 ## 現在地
 
-- フェーズ: Phase 4l(実ビューによる記事間スワイプ)の実装と自動・実機確認が完了(2026-12-01、ブランチ `phase/4l`、`docs/detach-upstream` 先頭 `a8e94dda1` から作成)。計画は `docs/PLAN.md`「Phase 4l」(人が推奨案を承認)
+- フェーズ: Phase 4m(リーダーモードの日時表示と記事位置表示)の実装と自動・実機確認が完了(2026-12-01、ブランチ `phase/4m`、マージ後の `main` `91ddf6d06` から作成)。計画は `docs/PLAN.md`「Phase 4m」(人が推奨案を承認)
+  - 実装:
+    - `database/.../FeedItem.sq` / `DatabaseHelper.kt`: フィルタ条件に一致する全記事数を返す `countFeedsForFilter`(`countFeedItems`)、既読化済みの読み込み済み記事数を補う `countReadInIds`(`countReadFeedItemsIn`)、記事の公開日時を引く `selectPubDate`(`getFeedItemPubDate`) を追加
+    - `core/.../DateFormatter.kt` / `shared/.../DateFormatterImpl.kt` / `core/.../ReaderModeData.kt`: リーダー用の `formatDateForReader`(`yyyy/MM/dd HH:mm`、0埋め、24/12時制設定に追従) と `ReaderModeData.pubDateString` を追加
+    - `shared/.../ReaderModeHtmlAndCss.kt`: タイトル(`<h1>`)のすぐ上に `<div class="__pub_date" translate="no">...</div>` を出力し、本文と同じ幅・余白で控えめなスタイル(`opacity: 0.65`, `0.85em`)を適用
+    - `shared/.../FeedStateRepository.kt` / `ArticleNavigationRepository.kt` / `ReaderModeViewModel.kt` / `Koin.kt`: 読書セッション開始時に現在フィルタの正確な全件数(開いた直後に既読化した記事も含む)をスナップショットし、`articlePositionState` を公開。`ArticlePosition` を public に変更
+    - `androidApp/.../ReaderModeToolbar.kt` / `ReaderModeScreen.android.kt`: 戻るボタン右の `TopAppBar` `title` に `${currentPosition}/${totalArticles}` を表示、HTML に `pubDateString` を渡す
+  - テスト・ビルド:
+    - `DateFormatterTest`(24/12時制・0埋め)、`ReaderModeHtmlAndCssTest`(`.__pub_date` の `translate="no"` と `<h1>` 直前の配置・null 省略)、`ReaderPagerWindowTest`(45件中40件読み込み・1件目既読化済みでも `1/45` → `2/45` かつ `pubDateString` あり)を追加。`:shared:jvmTest`(リーダー・ナビ・日付系)と `:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
+  - 実機(2026-12-01 21:20、Fold8 1248x1972、ダークモード。adb で導入・起動・記事1→記事2→記事1のスワイプ・画面の写し・logcat):
+    - 記事1: 戻るボタン右に `1/1000`、タイトル直上に `2026/11/24 07:36`
+    - 記事2(英語記事へスワイプ): 戻るボタン右が `2/1000` に更新、タイトル直上に `2026/11/24 14:00`(訳されず、直下のタイトル訳 `エージェントがVercel MCP経由で…` も正常表示)
+    - 記事1へ戻るスワイプ: `1/1000` と `2026/11/24 07:36` に復帰。crash バッファは空
+- フェーズ: Phase 4l(実ビューによる記事間スワイプ)は完了(2026-12-01)。人の依頼によりエージェントが `phase/4l` を `main` へ fast-forward マージして `origin/main` にプッシュ済み(`91ddf6d06` で一致)。以下は Phase 4l の記録
   - 実装:
     - `shared/.../presentation/ReaderModeViewModel.kt` / `Koin.kt`: 前・現在・次の最大3記事を並列管理する `ReaderPagerWindow` / `ReaderPageSlot` と `beginReadingSession()` / `endReadingSession()` を実装。隣記事は既読化・サイト認証を行わずに先読みし、ローカル未保存の隣記事の Web 取得は `ContentPrefetchGate.allowsPrefetch()` に従う。スワイプ・ボタン移動時はキャッシュ済み `Success` を同期昇格し、失敗状態(`ContentNotAvailable`)はキャッシュ再利用せず再試行する。ブックマーク更新もキャッシュへ反映。不要になった `ReaderNeighbors.kt` を削除
     - `androidApp/.../readermode/ReaderSwipePager.kt` / `ReaderModeScreen.android.kt`: プレビュー専用部品(`ArticlePreviewPage`、`PageText`、`ReaderPreviewText`、`arriving`)を廃止し、`key(articleId)` による最大3つの実 `ReaderMode`(`WebView`) スロット構成へ刷新。`BoxWithConstraints` + フレーム原子的ハンドオフ(`settledTargetId`)で切替時の白画面・1フレーム戻り・再読み込みを防止。各スロット独立の `WebViewNavigator` / `WebViewJsBridge` を持ち、文字サイズ・行間・フォント変更はマウント中の全ページに即時反映、`FallbackWebView` は現在ページのみマウント、`WebView` 背景色をテーマ色に統一、ツールバー開閉・`swipeTouch` は現在ページ限定
@@ -315,16 +328,18 @@
 
 ## 次の作業
 
-1. 人が Fold8(開閉両方)で実ビューによるスワイプ体感を試し、問題なければ `phase/4l` を `main` にマージする
+1. 人が Fold8 で Phase 4l(実ビューによるスワイプ)と Phase 4m(日時表示・記事位置表示)の見た目・体感を確認し、問題なければ `phase/4m` を `main` にマージする
 2. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
 3. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
-4. 次のフェーズのブランチは、`phase/4l` のマージ後(または締めのコミット)から切る
+4. 次のフェーズのブランチは、`phase/4m` のマージ後(または締めのコミット)から切る
 
 ## 人への依頼
 
-- 実機(Fold8)に最新の debug APK を導入済みです。閉じた画面・開いた画面の両方で記事間のスワイプ体感(隣の実ビューの表示、戻ったときのスクロール位置保持、コードブロックや表の横スクロールとの干渉がないか等)を試して、問題なければ `phase/4l` を `main` にマージしてください。
+- 実機(Fold8)に Phase 4m を含む最新の debug APK を導入済みです。リーダーモード上部の日時(`2026/11/24 07:36` 形式)と戻るボタン右の記事位置(`1/1000` 形式)の見え方・スワイプ連動を確認してください。問題なければ `phase/4m` を `main` へマージしてください(マージ代行のご指示でも対応します)。
 
 ## 人からの連絡
+
+- 2026-12-01: 参照アプリ(Fold8 で表示中)と同様に、リーダーモード上部にフィードの日時表示と、戻るボタン右に横移動可能な記事の `現在番号/全件数` 表示を追加してほしい(Phase 4m 推奨案を承認)。また `phase/4l` の `main` マージもエージェントに依頼。
 
 - 2026-12-01: Fold8 の USB デバッグを許可した(Mac 側 `adb kill-server && adb start-server` で認識)。
 - 2026-12-01: 詳細記事間のスワイプ移動を、妥協のシンプルビュー(プレビュー)ではなく実ビューにしたい。Phase 4l の推奨設計案を承認。
@@ -425,6 +440,8 @@
 - 2026-11-14: URLは端末名ではなく freshrss のサービスにした。それが正になるように計画を書き直す。
 
 ## 判断の記録
+
+- 2026-12-01: Phase 4m の記事位置表示(`現在番号/全件数`)では、未読のみ表示時に「記事を開いた直後に既読化される1件」が `countFeedsForFilter(is_read=0)` から落ちるずれを防ぐため、読み込み済み `readingOrder` のうち既読になった件数(`countReadFeedItemsIn`)を加算して、一覧スナップショットと完全に一致する分母(`1/1000` 等)を算出するようにした。日時要素には `translate="no"` を付け、`ReaderTranslationScript` のブロック収集対象から除外した。
 
 - 2026-12-01: Phase 4l でプレビュー方式を廃止し、`ReaderModeViewModel` の3スロット管理(`ReaderPagerWindow`)と `key(articleId)` による実 `WebView` 並置へ刷新した。`ReaderModeViewModel` のキャッシュ再利用は `Success` のみに限定した(`ContentNotAvailable` をキャッシュ再利用すると一時的な取得失敗が再オープン時にリトライされなくなるため)。また `ReaderMode` の HTML 再生成キーから `isBookmarked` を外し、ブックマーク切替で `WebView` が再読み込みされないようにした。
 
