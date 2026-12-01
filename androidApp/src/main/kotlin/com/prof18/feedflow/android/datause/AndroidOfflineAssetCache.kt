@@ -73,6 +73,21 @@ class AndroidOfflineAssetCache(
         backfillPrefs.edit().putBoolean(articleId, true).apply()
     }
 
+    override suspend fun removeArticleAssets(
+        articleId: String,
+        imageUrls: Collection<String>,
+        heroImageUrl: String?,
+    ): Int = withContext(Dispatchers.IO) {
+        val deleted = store.deleteAll(imageUrls)
+        backfillPrefs.edit().remove(articleId).apply()
+        if (!heroImageUrl.isNullOrBlank()) {
+            runCatching {
+                SingletonImageLoader.get(context).diskCache?.remove(heroImageUrl)
+            }
+        }
+        deleted
+    }
+
     override suspend fun clearAll() = withContext(Dispatchers.IO) {
         store.clearAll()
         backfillPrefs.edit().clear().apply()

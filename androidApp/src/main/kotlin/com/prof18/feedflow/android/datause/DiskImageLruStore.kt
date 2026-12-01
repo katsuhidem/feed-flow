@@ -70,6 +70,28 @@ internal class DiskImageLruStore(
         return dir.listFiles()?.filter { it.isFile && it.name.endsWith(BIN_EXT) }?.sumOf { it.length() } ?: 0L
     }
 
+    fun delete(url: String): Boolean = deleteAll(listOf(url)) > 0
+
+    fun deleteAll(urls: Collection<String>): Int {
+        if (urls.isEmpty()) return 0
+        synchronized(writeLock) {
+            if (!dir.exists()) return 0
+            var deleted = 0
+            for (url in urls) {
+                val key = keyOf(url)
+                val bin = File(dir, "$key$BIN_EXT")
+                val meta = File(dir, "$key$META_EXT")
+                if (bin.exists() && bin.delete()) {
+                    deleted++
+                }
+                if (meta.exists()) {
+                    meta.delete()
+                }
+            }
+            return deleted
+        }
+    }
+
     fun clearAll() {
         synchronized(writeLock) {
             if (!dir.exists()) return

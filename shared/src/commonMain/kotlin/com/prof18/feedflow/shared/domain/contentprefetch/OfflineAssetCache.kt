@@ -20,6 +20,16 @@ interface OfflineAssetCache {
     /** Marks [articleId] as backfilled so it is not re-processed on subsequent syncs. */
     fun markBackfilled(articleId: String)
 
+    /**
+     * fork (Phase 4o): deletes cached images and backfill state for a deleted article.
+     * Returns the number of cached image files removed from the reader image store.
+     */
+    suspend fun removeArticleAssets(
+        articleId: String,
+        imageUrls: Collection<String>,
+        heroImageUrl: String?,
+    ): Int = 0
+
     /** Clears all cached images and backfill tracking. */
     suspend fun clearAll()
 }

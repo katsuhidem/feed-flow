@@ -50,6 +50,26 @@ class JvmFeedItemContentFileHandlerTest {
     }
 
     @Test
+    fun `deleteOrphanContent removes stale html and raw files while preserving valid and stage files`() = runTest {
+        handler.saveFeedItemContentToFile("keep-1", "Keep body")
+        handler.saveRawWebHtml("keep-1", "<html>keep raw</html>")
+        handler.saveFeedItemContentToFile("orphan-1", "Old body")
+        handler.saveRawWebHtml("orphan-2", "<html>old raw</html>")
+        val staged = assertNotNull(handler.stageContent("keep-2", "In flight"))
+
+        val deleted = handler.deleteOrphanContent(setOf("keep-1"))
+
+        assertEquals(2, deleted)
+        assertTrue(handler.isContentAvailable("keep-1"))
+        assertTrue(handler.hasRawWebHtml("keep-1"))
+        assertFalse(handler.isContentAvailable("orphan-1"))
+        assertFalse(handler.hasRawWebHtml("orphan-2"))
+        // Staged file was not deleted and can still be promoted
+        assertTrue(handler.promoteStaged(staged) { it() })
+        assertEquals("In flight", handler.loadFeedItemContent("keep-2"))
+    }
+
+    @Test
     fun `clearing all content leaves the directory empty`() = runTest {
         handler.saveFeedItemContentToFile("item-1", "One")
         handler.saveFeedItemContentToFile("item-2", "Two")

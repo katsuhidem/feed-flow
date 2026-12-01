@@ -15,13 +15,15 @@ CREATE TABLE feed_item (
     notification_sent INTEGER AS Boolean NOT NULL DEFAULT 0,
     is_blocked INTEGER AS Boolean NOT NULL DEFAULT 0,
     content_fetched INTEGER AS Boolean NOT NULL DEFAULT 0,
-    audio_url TEXT
+    audio_url TEXT,
+    read_at INTEGER
 );
 
 CREATE INDEX idx_feed_item_feed_source_id ON feed_item(feed_source_id);
 CREATE INDEX idx_feed_item_pub_date ON feed_item(pub_date DESC);
 CREATE INDEX idx_feed_item_read_blocked ON feed_item(is_read, is_blocked);
 CREATE INDEX idx_feed_item_timeline ON feed_item(feed_source_id, is_read, is_blocked, pub_date DESC);
+CREATE INDEX idx_feed_item_read_at ON feed_item(is_read, is_bookmarked, read_at);
 
 insertFeedItem:
 INSERT OR IGNORE INTO feed_item(url_hash, url, title, subtitle, content, image_url, feed_source_id, pub_date, comments_url, audio_url)
@@ -183,6 +185,24 @@ ORDER BY
     CASE WHEN :sortOrder = 'DESC' THEN pub_date END DESC
 LIMIT :limit;
 
+selectExpiredReadItems:
+SELECT url_hash, url, content, image_url FROM feed_item
+WHERE is_read = 1
+AND is_bookmarked = 0
+AND read_at IS NOT NULL
+AND read_at < :threshold
+AND url_hash NOT IN (SELECT feed_item_id FROM read_status_pending_action);
+
+selectAllFeedItemIds:
+SELECT url_hash FROM feed_item;
+
+selectDistinctImageUrls:
+SELECT DISTINCT image_url FROM feed_item
+WHERE image_url IS NOT NULL;
+
+selectReadAt:
+SELECT read_at FROM feed_item WHERE url_hash = :urlHash;
+
 selectFeedItemsForExport:
 SELECT url_hash, url, title, subtitle, image_url, feed_source_id, is_read, is_bookmarked, pub_date, comments_url, notification_sent, is_blocked
 FROM feed_item
@@ -205,41 +225,44 @@ INSERT OR REPLACE INTO feed_item(
     notification_sent,
     is_blocked,
     content_fetched,
-    audio_url
+    audio_url,
+    read_at
 ) VALUES (
     :url_hash, :url, :title, :subtitle, :content, :image_url,
     :feed_source_id, :is_read, :is_bookmarked, :pub_date,
     :comments_url, :notification_sent, :is_blocked, :content_fetched,
-    (SELECT audio_url FROM feed_item WHERE url_hash = :url_hash AND feed_source_id = :feed_source_id)
+    (SELECT audio_url FROM feed_item WHERE url_hash = :url_hash AND feed_source_id = :feed_source_id),
+    CASE WHEN :is_read THEN COALESCE((SELECT read_at FROM feed_item WHERE url_hash = :url_hash), :readAt) ELSE NULL END
 );
 
 updateReadStatus:
 UPDATE feed_item
 SET is_read = :isRead,
+    read_at = CASE WHEN :isRead THEN COALESCE(read_at, :readAt) ELSE NULL END,
     notification_sent = CASE WHEN :isRead THEN 1 ELSE notification_sent END
 WHERE url_hash = :urlHash;
 
 markAllRead:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE is_read = 0;
 
 markAllReadByFeedSource:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE feed_source_id = :feedSourceId
 AND is_read = 0;
 
 markAllReadBookmarked:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE is_bookmarked = 1
 AND is_read = 0
 AND is_blocked = 0;
 
 markAllReadByCategory:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE feed_source_id IN (
   SELECT url_hash
   FROM feed_source
@@ -249,7 +272,7 @@ AND is_read = 0;
 
 markAllReadUncategorized:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE feed_source_id IN (
   SELECT url_hash
   FROM feed_source
@@ -326,6 +349,7 @@ WHERE url_hash = :urlHash;
 updateFeedItemReadAndBookmarked:
 UPDATE feed_item
 SET is_read = :isRead,
+    read_at = CASE WHEN :isRead THEN COALESCE(read_at, :readAt) ELSE NULL END,
     is_bookmarked = :isBookmarked,
     notification_sent = CASE WHEN :isRead THEN 1 ELSE notification_sent END
 WHERE url_hash = :urlHash;
@@ -342,11 +366,13 @@ FROM feed_item;
 resetAllFeedItemFlags:
 UPDATE feed_item
 SET is_read = 0,
+    read_at = NULL,
     is_bookmarked = 0;
 
 updateAllReadStatus:
 UPDATE feed_item
 SET is_read = :isRead,
+    read_at = CASE WHEN :isRead THEN COALESCE(read_at, :readAt) ELSE NULL END,
     notification_sent = CASE WHEN :isRead THEN 1 ELSE notification_sent END
 WHERE url_hash IN :urlHash;
 
@@ -434,7 +460,7 @@ AND (:isUncategorized IS NULL OR (:isUncategorized = 1 AND feed_source_id IN (
 
 markAllNewerAsRead:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE is_read = 0
 AND (:isRead IS NULL OR is_read = :isRead)
 AND (:isBookmarked IS NULL OR is_bookmarked = :isBookmarked)
@@ -477,7 +503,7 @@ AND (:isUncategorized IS NULL OR (:isUncategorized = 1 AND feed_source_id IN (
 
 markAllOlderAsRead:
 UPDATE feed_item
-SET is_read = 1, notification_sent = 1
+SET is_read = 1, read_at = :readAt, notification_sent = 1
 WHERE is_read = 0
 AND (:isRead IS NULL OR is_read = :isRead)
 AND (:isBookmarked IS NULL OR is_bookmarked = :isBookmarked)
@@ -595,6 +621,10 @@ UPDATE feed_item
 SET is_read = CASE 
     WHEN url_hash IN (SELECT feed_item_id FROM feed_item_status WHERE type = 'UNREAD') THEN 0
     ELSE 1
+END,
+read_at = CASE
+    WHEN url_hash IN (SELECT feed_item_id FROM feed_item_status WHERE type = 'UNREAD') THEN NULL
+    ELSE COALESCE(read_at, :readAt)
 END,
 notification_sent = CASE
     WHEN url_hash IN (SELECT feed_item_id FROM feed_item_status WHERE type = 'UNREAD') THEN notification_sent

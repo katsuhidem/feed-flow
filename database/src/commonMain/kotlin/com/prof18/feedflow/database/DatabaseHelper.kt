@@ -74,7 +74,9 @@ class DatabaseHelper(
     private val backgroundDispatcher: CoroutineDispatcher,
     private val logger: Logger,
     private val liveQueryGate: LiveQueryGate,
+    private val clock: Clock = Clock.System,
 ) {
+    private fun nowMillis(): Long = clock.now().toEpochMilliseconds()
     private val dbRef: FeedFlowDB = FeedFlowDB(
         sqlDriver,
         cloud_pending_article_flagAdapter = Cloud_pending_article_flag.Adapter(
@@ -499,8 +501,9 @@ class DatabaseHelper(
 
     suspend fun markAsRead(itemsToUpdates: List<FeedItemId>) =
         dbRef.transactionWithContext(backgroundDispatcher) {
+            val readAt = nowMillis()
             for (item in itemsToUpdates) {
-                dbRef.feedItemQueries.updateReadStatus(urlHash = item.id, isRead = true)
+                dbRef.feedItemQueries.updateReadStatus(urlHash = item.id, isRead = true, readAt = readAt)
             }
         }
 
@@ -510,7 +513,11 @@ class DatabaseHelper(
         cloudSessionId: String? = null,
         withCurrentSession: (() -> Unit) -> Unit = { it() },
     ) = cloudMutation(withCurrentSession) {
-        dbRef.feedItemQueries.updateReadStatus(urlHash = feedItemId.id, isRead = isRead)
+        dbRef.feedItemQueries.updateReadStatus(
+            urlHash = feedItemId.id,
+            isRead = isRead,
+            readAt = nowMillis(),
+        )
         recordCloudPendingArticleFlags(cloudSessionId, listOf(feedItemId.id), CloudArticleFlag.READ, isRead)
     }
 
@@ -520,7 +527,11 @@ class DatabaseHelper(
         cloudSessionId: String? = null,
         withCurrentSession: (() -> Unit) -> Unit = { it() },
     ) = cloudMutation(withCurrentSession, suspensionGuardReason = "Updating read status") {
-        dbRef.feedItemQueries.updateAllReadStatus(urlHash = feedItemId.map { it.id }, isRead = isRead)
+        dbRef.feedItemQueries.updateAllReadStatus(
+            urlHash = feedItemId.map { it.id },
+            isRead = isRead,
+            readAt = nowMillis(),
+        )
         recordCloudPendingArticleFlags(cloudSessionId, feedItemId.map { it.id }, CloudArticleFlag.READ, isRead)
     }
 
@@ -721,25 +732,32 @@ class DatabaseHelper(
                 ).executeAsList()
             }
         }
+        val readAt = nowMillis()
         when (feedFilter) {
             is FeedFilter.Category -> {
-                dbRef.feedItemQueries.markAllReadByCategory(feedFilter.feedCategory.id)
+                dbRef.feedItemQueries.markAllReadByCategory(
+                    readAt = readAt,
+                    categoryId = feedFilter.feedCategory.id,
+                )
             }
 
             is FeedFilter.Source -> {
-                dbRef.feedItemQueries.markAllReadByFeedSource(feedFilter.feedSource.id)
+                dbRef.feedItemQueries.markAllReadByFeedSource(
+                    readAt = readAt,
+                    feedSourceId = feedFilter.feedSource.id,
+                )
             }
 
             FeedFilter.Timeline -> {
-                dbRef.feedItemQueries.markAllRead()
+                dbRef.feedItemQueries.markAllRead(readAt = readAt)
             }
 
             FeedFilter.Uncategorized -> {
-                dbRef.feedItemQueries.markAllReadUncategorized()
+                dbRef.feedItemQueries.markAllReadUncategorized(readAt = readAt)
             }
 
             FeedFilter.Bookmarks -> {
-                dbRef.feedItemQueries.markAllReadBookmarked()
+                dbRef.feedItemQueries.markAllReadBookmarked(readAt = readAt)
             }
 
             FeedFilter.Read -> {
@@ -795,6 +813,7 @@ class DatabaseHelper(
             ).executeAsList()
         }
         dbRef.feedItemQueries.markAllNewerAsRead(
+            readAt = nowMillis(),
             targetItemId = targetItemId,
             feedSourceId = feedFilter.getFeedSourceId(),
             feedSourceCategoryId = feedFilter.getCategoryId(),
@@ -826,6 +845,7 @@ class DatabaseHelper(
             ).executeAsList()
         }
         dbRef.feedItemQueries.markAllOlderAsRead(
+            readAt = nowMillis(),
             targetItemId = targetItemId,
             feedSourceId = feedFilter.getFeedSourceId(),
             feedSourceCategoryId = feedFilter.getCategoryId(),
@@ -895,10 +915,53 @@ class DatabaseHelper(
         ).executeAsList().map { FeedItemId(it.url_hash) }
     }
 
+    suspend fun getExpiredReadItems(readBeforeMillis: Long): List<PrefetchAssetInfo> =
+        withContext(backgroundDispatcher) {
+            dbRef.feedItemQueries
+                .selectExpiredReadItems(threshold = readBeforeMillis)
+                .executeAsList()
+                .map { row ->
+                    PrefetchAssetInfo(
+                        feedItemId = row.url_hash,
+                        url = row.url,
+                        feedContent = row.content,
+                        imageUrl = row.image_url,
+                    )
+                }
+        }
+
+    suspend fun deleteExpiredReadItems(urlHashes: List<String>) {
+        if (urlHashes.isEmpty()) return
+        dbRef.transactionWithContext(backgroundDispatcher, suspensionGuardReason = "Cleaning expired read articles") {
+            val currentTimestamp = nowMillis()
+            urlHashes.forEach { urlHash ->
+                dbRef.deletedFeedItemsQueries.insertDeletedFeedItem(
+                    url_hash = urlHash,
+                    deleted_at = currentTimestamp,
+                )
+            }
+            urlHashes.chunked(READ_COUNT_CHUNK_SIZE).forEach { chunk ->
+                dbRef.feedItemQueries.deleteByUrlHashes(chunk)
+            }
+        }
+    }
+
+    suspend fun getAllFeedItemIds(): Set<String> = withContext(backgroundDispatcher) {
+        dbRef.feedItemQueries.selectAllFeedItemIds().executeAsList().toHashSet()
+    }
+
+    suspend fun getAllDistinctImageUrls(): Set<String> = withContext(backgroundDispatcher) {
+        dbRef.feedItemQueries.selectDistinctImageUrls().executeAsList().toHashSet()
+    }
+
+    suspend fun getReadAtMillis(urlHash: String): Long? = withContext(backgroundDispatcher) {
+        dbRef.feedItemQueries.selectReadAt(urlHash).executeAsOneOrNull()?.read_at
+    }
+
     suspend fun cleanupOldDeletedItems(monthsToKeep: Int = 6) =
         try {
             dbRef.transactionWithContext(backgroundDispatcher, suspensionGuardReason = "Clearing deleted articles") {
-                val thresholdTime = Clock.System.now()
+                val thresholdTime = clock.now()
                     .minus(duration = (monthsToKeep * 30).days)
                     .toEpochMilliseconds()
 
@@ -1315,6 +1378,7 @@ class DatabaseHelper(
                     notification_sent = item.notificationSent,
                     is_blocked = item.isBlocked,
                     content_fetched = false,
+                    readAt = nowMillis(),
                 )
             }
         }
@@ -1363,9 +1427,11 @@ class DatabaseHelper(
         if (replaceAll) {
             dbRef.feedItemQueries.resetAllFeedItemFlags()
         }
+        val readAt = nowMillis()
         syncedFeedItems.forEach { syncedFeedItem ->
             dbRef.feedItemQueries.updateFeedItemReadAndBookmarked(
                 isRead = syncedFeedItem.isRead,
+                readAt = readAt,
                 isBookmarked = syncedFeedItem.isBookmarked,
                 urlHash = syncedFeedItem.id,
             )
@@ -1383,6 +1449,7 @@ class DatabaseHelper(
                         CloudArticleFlag.READ -> dbRef.feedItemQueries.updateReadStatus(
                             urlHash = pendingField.itemId,
                             isRead = pendingField.value,
+                            readAt = readAt,
                         )
 
                         CloudArticleFlag.BOOKMARK -> dbRef.feedItemQueries.updateBookmarkStatus(
@@ -1428,7 +1495,7 @@ class DatabaseHelper(
                         type = FeedItemStatusType.UNREAD,
                     )
                 }
-                dbRef.feedItemQueries.updateReadStatusFromFeedItemStatus()
+                dbRef.feedItemQueries.updateReadStatusFromFeedItemStatus(readAt = nowMillis())
                 dbRef.feedItemStatusQueries.deleteAllStatuses()
             }
         } catch (e: Exception) {

@@ -21,6 +21,7 @@ fun SyncAndStorageScreen(
         syncPeriod = state.syncPeriod,
         backgroundSyncRestrictions = state.backgroundSyncRestrictions,
         autoDeletePeriod = state.autoDeletePeriod,
+        readArticleCleanupDays = state.readArticleCleanupDays,
         refreshFeedsOnLaunch = state.refreshFeedsOnLaunch,
         onSyncPeriodSelected = { period ->
             viewModel.updateSyncPeriod(period)
@@ -28,6 +29,9 @@ fun SyncAndStorageScreen(
         },
         onAutoDeletePeriodSelected = { period ->
             viewModel.updateAutoDeletePeriod(period)
+        },
+        onReadArticleCleanupDaysChanged = { days ->
+            viewModel.updateReadArticleCleanupDays(days)
         },
         onSyncOnlyOnWifiToggle = { enabled ->
             viewModel.updateSyncOnlyOnWifi(enabled)
@@ -40,6 +44,9 @@ fun SyncAndStorageScreen(
         },
         onClearDownloadedArticles = {
             viewModel.clearDownloadedArticleContent()
+        },
+        onClearOfflineImageCache = {
+            viewModel.clearOfflineImageCache()
         },
     )
 }

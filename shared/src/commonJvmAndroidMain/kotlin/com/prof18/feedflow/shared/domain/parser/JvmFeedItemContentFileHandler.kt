@@ -180,6 +180,34 @@ internal class JvmFeedItemContentFileHandler(
         }
     }
 
+    override suspend fun deleteOrphanContent(validFeedItemIds: Set<String>): Int =
+        withContext(dispatcherProvider.io) {
+            try {
+                val dir = getArticlesDirectory()
+                val files = dir.listFiles() ?: return@withContext 0
+                var deleted = 0
+                for (file in files) {
+                    if (!file.isFile || file.isStageFile()) continue
+                    val name = file.name
+                    val feedItemId = when {
+                        name.endsWith(RAW_HTML_SUFFIX) -> name.removeSuffix(RAW_HTML_SUFFIX)
+                        name.endsWith(HTML_SUFFIX) -> name.removeSuffix(HTML_SUFFIX)
+                        else -> continue
+                    }
+                    if (feedItemId !in validFeedItemIds && file.delete()) {
+                        deleted++
+                    }
+                }
+                if (deleted > 0) {
+                    logger.d { "Deleted $deleted orphan article files" }
+                }
+                deleted
+            } catch (e: Exception) {
+                logger.e(e) { "Failed to delete orphan article content" }
+                0
+            }
+        }
+
     override suspend fun clearAllContent() {
         synchronized(counters) { cacheGeneration++ }
         withContext(dispatcherProvider.io) {
@@ -195,6 +223,8 @@ internal class JvmFeedItemContentFileHandler(
 
     companion object {
         internal const val ARTICLES_DIR = "articles"
+        private const val HTML_SUFFIX = ".html"
+        private const val RAW_HTML_SUFFIX = ".raw.html"
         private const val STAGE_PREFIX = ".feedflow-reader-"
         private const val STAGE_SUFFIX = ".stage"
 

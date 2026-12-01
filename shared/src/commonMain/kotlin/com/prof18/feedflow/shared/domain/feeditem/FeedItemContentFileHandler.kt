@@ -15,6 +15,9 @@ interface FeedItemContentFileHandler {
     suspend fun loadRawWebHtml(feedItemId: String): String? = null
     suspend fun hasRawWebHtml(feedItemId: String): Boolean = false
 
+    // fork (Phase 4o): deletes cached article files whose IDs are no longer present in feed_item.
+    suspend fun deleteOrphanContent(validFeedItemIds: Set<String>): Int = 0
+
     /** Writes [content] next to the article file without replacing it; null when the write failed. */
     suspend fun stageContent(feedItemId: String, content: String): StagedReaderContent?
 

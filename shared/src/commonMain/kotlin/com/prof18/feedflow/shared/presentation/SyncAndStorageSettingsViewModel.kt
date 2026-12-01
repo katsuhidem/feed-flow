@@ -46,6 +46,7 @@ class SyncAndStorageSettingsViewModel internal constructor(
     ) {
         val autoDeletePeriod = settingsRepository.getAutoDeletePeriod()
         val refreshFeedsOnLaunch = settingsRepository.getRefreshFeedsOnLaunch()
+        val readArticleCleanupDays = settingsRepository.getReadArticleCleanupDays()
 
         stateMutableFlow.update {
             SyncAndStorageState(
@@ -53,6 +54,7 @@ class SyncAndStorageSettingsViewModel internal constructor(
                 backgroundSyncRestrictions = backgroundSyncRestrictions,
                 autoDeletePeriod = autoDeletePeriod,
                 refreshFeedsOnLaunch = refreshFeedsOnLaunch,
+                readArticleCleanupDays = readArticleCleanupDays,
             )
         }
     }
@@ -113,9 +115,25 @@ class SyncAndStorageSettingsViewModel internal constructor(
         }
     }
 
+    fun updateReadArticleCleanupDays(days: Int) {
+        val normalized = days.coerceIn(0, SettingsRepository.MAX_READ_ARTICLE_CLEANUP_DAYS)
+        viewModelScope.launch {
+            settingsRepository.setReadArticleCleanupDays(normalized)
+            stateMutableFlow.update {
+                it.copy(readArticleCleanupDays = normalized)
+            }
+        }
+    }
+
     fun clearDownloadedArticleContent() {
         viewModelScope.launch {
             feedItemContentFileHandler.clearAllContent()
+            offlineAssetCache?.clearAll()
+        }
+    }
+
+    fun clearOfflineImageCache() {
+        viewModelScope.launch {
             offlineAssetCache?.clearAll()
         }
     }

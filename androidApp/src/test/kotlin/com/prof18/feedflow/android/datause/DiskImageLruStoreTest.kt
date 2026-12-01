@@ -57,6 +57,24 @@ class DiskImageLruStoreTest {
     }
 
     @Test
+    fun `deleteAll removes targeted entries without affecting other cached images`() {
+        val store = DiskImageLruStore(tempDir, maxBytes = 10_000)
+        store.put("https://example.com/a.jpg", ByteArray(20) { 1 }, "image/jpeg")
+        store.put("https://example.com/b.png", ByteArray(30) { 2 }, "image/png")
+        store.put("https://example.com/c.webp", ByteArray(40) { 3 }, "image/webp")
+
+        val removed = store.deleteAll(
+            listOf("https://example.com/a.jpg", "https://example.com/missing.jpg", "https://example.com/c.webp"),
+        )
+
+        assertEquals(2, removed)
+        assertNull(store.lookup("https://example.com/a.jpg"))
+        assertNotNull(store.lookup("https://example.com/b.png"))
+        assertNull(store.lookup("https://example.com/c.webp"))
+        assertEquals(30L, store.totalBytes())
+    }
+
+    @Test
     fun `clearAll removes all files`() {
         val store = DiskImageLruStore(tempDir, maxBytes = 10_000)
         store.put("https://example.com/x.png", ByteArray(16) { 9 }, "image/png")

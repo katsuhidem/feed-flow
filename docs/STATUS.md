@@ -1,9 +1,22 @@
 # STATUS
 
-最終更新: 2026-12-01(エージェント。Phase 4n は完了し、人の指示で main にマージ済み。次は Phase 4 の項目から、使ってみて不足を感じたものに着手する)
+最終更新: 2026-12-01(エージェント。Phase 4o を `phase/4o` ブランチで実装・単体テスト・実機確認まで完了し、プッシュ済み。人の確認と `main` へのマージ待ち)
 
 ## 現在地
 
+- フェーズ: Phase 4o(既読記事と記事キャッシュの自動掃除)を `phase/4o` ブランチで実装・検証済み(2026-12-01。ブランチ `phase/4o` は `phase/4n` 先頭 `ccef9bc22` から作成。計画は `docs/PLAN.md`「Phase 4o」)
+  - 実装:
+    - `database/.../migrations/38.sqm` / `FeedItem.sq` / `DatabaseHelper.kt`: `feed_item` に `read_at INTEGER` カラムと複合インデックス `idx_feed_item_read_at(is_read, is_bookmarked, read_at)` を追加。移行時に既存の既読記事へ現在時刻を設定し、移行直後に誤削除されないようにした。手動・一括・同期(`updateReadStatusFromFeedItemStatus`)のすべての既読化で `COALESCE(read_at, now)` により初回既読時刻を保持し、未読へ戻すと `NULL` に戻す。期限切れ既読記事の抽出(`selectExpiredReadItems`: `is_read=1`, `is_bookmarked=0`, `read_at < threshold`, `read_status_pending_action` に無い記事)と tombstone 記録付き削除(`deleteExpiredReadItems`)を追加
+    - `androidApp/.../datause/DiskImageLruStore.kt` / `AndroidOfflineAssetCache.kt` / `shared/.../contentprefetch/OfflineAssetCache.kt`: URL 単位でのキャッシュ削除(`delete` / `deleteAll` / `removeArticleAssets`)を追加し、`reader_images/`・Coil ディスクキャッシュ・バックフィル記録を記事単位で削除できるようにした
+    - `shared/.../feeditem/FeedItemContentFileHandler.kt` / `JvmFeedItemContentFileHandler.kt`: DB に存在しない記事 ID の `.html` / `.raw.html` を掃除する `deleteOrphanContent(validFeedItemIds)`(ステージング中ファイルは保護)を追加
+    - `shared/.../feed/ReadArticleCleaner.kt` / `FeedFetcherRepository.kt` / `Koin.kt`: 同期完了後に自動実行し、期限切れ既読記事の `.html` / `.raw.html` / 記事本文 / `image_url` から画像 URL を抽出して他記事と共有されていない画像を削除、記事ファイル・DB 行(tombstone 記録付き)・`files/articles/` の孤立ファイルをまとめて掃除し、`ReadCleanup: ...` をログ出力。既存の `cleanOldFeeds` からも記事ファイル削除を呼ぶようにした
+    - `shared/.../data/SettingsRepository.kt` / `SyncAndStorageSettingsViewModel.kt` / `SyncAndStorageState.kt` / `androidApp/.../settings/syncstorage/SyncAndStorageScreen.kt` / `SyncAndStorageScreenContent.kt`: 「同期とストレージ」に「既読記事とキャッシュの自動削除」(既定 7 日、0 でオフ)を追加。タップするとプリセット(`オフ / 1日 / 3日 / 7日 / 14日 / 30日`)＋任意の日数入力(`0〜365日`)のダイアログが開く。同画面の「画像のキャッシュを消去」でも `reader_images/` をあわせて削除するよう修正
+  - テスト・ビルド:
+    - `ReadArticleCleanerTest` 3件(`read_at` の記録・同期時保持・未読時クリア、期限切れ既読と `.html`/`.raw.html`/非共有画像/孤立ファイルの削除・未読/ブックマーク/同期待ち保護・再同期 tombstone ブロック、0 日設定時スキップ)、`DiskImageLruStoreTest` 1件(`deleteAll`)、`JvmFeedItemContentFileHandlerTest` 1件(`deleteOrphanContent`)を追加。`:database:verifyCommonMainFeedFlowDBMigration`、`:shared:jvmTest`(全件)、`:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
+  - 実機(2026-12-01 22:21〜22:30、Fold8。adb で導入・DB 確認・同期ログ・設定画面スクリーンショット):
+    - 既存 DB からのマイグレーション `37 -> 38` (`PRAGMA user_version = 39`)がエラーなく完了。未読 985 件は `read_at = NULL`、既存の既読 2,093 件＋ブックマーク済み既読 1 件はすべて `read_at` が付与され、移行直後の誤削除なし
+    - タイムライン引き下げ同期で `ReadCleanup: retention_days=7 deleted_articles=0 deleted_orphans=193 deleted_images=0` を確認(過去の孤立記事ファイル 193 件が自動掃除された)
+    - 「設定 → 同期とストレージ」で「既読記事とキャッシュの自動削除 (`7日`)」の表示、ダイアログ(6 プリセット＋保持日数入力欄)、`14日` への変更保存と `7日` への復元をスクリーンショットで確認。crash バッファは空
 - フェーズ: Phase 4n(Wi-Fi 同期時のオフライン画像・Web ページキャッシュ)は完了(2026-12-01)。人の指示によりエージェントが `phase/4n` を `main` に fast-forward マージして `origin/main` へプッシュ済み(`main` と `phase/4n` は `da86e55d4` で一致)。この STATUS の締めのコミットだけが、マージの後に `phase/4n` に載っている(文書だけ。次のフェーズのブランチはここから切る)。ブランチ `phase/4n` は `phase/4m` 先頭 `e42964c14` から作成。計画は `docs/PLAN.md`「Phase 4n」(人が推奨案＋先読み済み未読記事のバックフィルを承認)
   - 実装:
     - `shared/.../feeditem/FeedItemContentFileHandler.kt` / `JvmFeedItemContentFileHandler.kt`: 抽出失敗時の元ページ HTML を `files/articles/<id>.raw.html` として保存・読み込み・削除するメソッドを追加
@@ -341,15 +354,16 @@
 
 ## 次の作業
 
-1. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
+1. Phase 4o(`phase/4o`)の設定 UI と挙動を人が実機で確認し、問題なければ `main` へマージする
 2. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
-3. 次のフェーズのブランチは、`phase/4n` の先頭(この STATUS の締めのコミット)から切る
 
 ## 人への依頼
 
-- いま依頼していることはありません。日常で使ってみて気づいた点や、次に着手したい項目があれば知らせてください。
+- `phase/4o`(既読記事とキャッシュの自動掃除)を実機(Fold8)へ導入済みです。「設定 → 同期とストレージ → 既読記事とキャッシュの自動削除」から希望の保持日数(既定 7 日、0 でオフ)を確認・調整し、問題なければ `main` へのマージ可否を知らせてください。
 
 ## 人からの連絡
+
+- 2026-12-01: 既読になって一定日数が経ったら記事本体と記事キャッシュ(画像を含む)を自動掃除する仕組みを追加してほしい。日数は設定で指定できるのがベスト(Phase 4o)。
 
 - 2026-12-01: Phase 4n は問題なさそうなので一旦 `main` へマージするよう指示。
 

@@ -288,6 +288,16 @@ class SettingsRepository(
     internal fun setAutoDeletePeriod(period: AutoDeletePeriod) =
         settings.set(SettingsFields.AUTO_DELETE_PERIOD.name, period.name)
 
+    // fork (Phase 4o): auto-delete read articles and their cached content/images after N days (0 = disabled).
+    fun getReadArticleCleanupDays(): Int =
+        settings.getInt(SettingsFields.READ_ARTICLE_CLEANUP_DAYS.name, DEFAULT_READ_ARTICLE_CLEANUP_DAYS)
+            .coerceIn(0, MAX_READ_ARTICLE_CLEANUP_DAYS)
+
+    fun setReadArticleCleanupDays(days: Int) {
+        settings[SettingsFields.READ_ARTICLE_CLEANUP_DAYS.name] =
+            days.coerceIn(0, MAX_READ_ARTICLE_CLEANUP_DAYS)
+    }
+
     fun getCrashReportingEnabled(): Boolean =
         settings.getBoolean(SettingsFields.CRASH_REPORTING_ENABLED.name, true)
 
@@ -375,6 +385,8 @@ class SettingsRepository(
     internal companion object {
         private val syncUploadLock = Lock()
         const val DEFAULT_READER_MODE_FONT_SIZE = ReaderModeDefaults.FONT_SIZE
+        const val DEFAULT_READ_ARTICLE_CLEANUP_DAYS = 7
+        const val MAX_READ_ARTICLE_CLEANUP_DAYS = 365
     }
 }
 
@@ -398,6 +410,7 @@ private enum class SettingsFields {
     READER_MODE_TITLE_FONT_SIZE,
     ARTICLE_OPEN_MODE,
     AUTO_DELETE_PERIOD,
+    READ_ARTICLE_CLEANUP_DAYS,
     CRASH_REPORTING_ENABLED,
     SYNC_PERIOD,
     BACKGROUND_SYNC_WIFI_ONLY,

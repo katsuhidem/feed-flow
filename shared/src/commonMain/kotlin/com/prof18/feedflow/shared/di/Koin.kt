@@ -45,6 +45,7 @@ import com.prof18.feedflow.shared.domain.feed.FeedStateRepository
 import com.prof18.feedflow.shared.domain.feed.FeedUrlRetriever
 import com.prof18.feedflow.shared.domain.feed.FeedWidgetRepository
 import com.prof18.feedflow.shared.domain.feed.PendingReadStatusActionRetrier
+import com.prof18.feedflow.shared.domain.feed.ReadArticleCleaner
 import com.prof18.feedflow.shared.domain.feed.httpcache.FeedHttpCacheStore
 import com.prof18.feedflow.shared.domain.feedcategories.FeedCategoryRepository
 import com.prof18.feedflow.shared.domain.feeditem.ArticleContentParser
@@ -238,6 +239,18 @@ private fun getCoreModule(appConfig: AppConfig) = module {
             settings = get(),
             logger = getWith("DuplicateRead"),
             markAsRead = { ids -> scope.get<FeedActionsRepository>().markAsRead(HashSet(ids)) },
+        )
+    }
+
+    // fork (Phase 4o)
+    single {
+        ReadArticleCleaner(
+            databaseHelper = get(),
+            settingsRepository = get(),
+            fileHandler = get(),
+            offlineAssetCache = getOrNull(),
+            logger = getWith("ReadCleanup"),
+            clock = get(),
         )
     }
 
@@ -772,6 +785,8 @@ private fun getCoreModule(appConfig: AppConfig) = module {
             recoveryRepository = get(),
             // fork (Phase 4e)
             duplicateReadMarker = getOrNull(),
+            // fork (Phase 4o)
+            readArticleCleaner = getOrNull(),
         )
     }
 

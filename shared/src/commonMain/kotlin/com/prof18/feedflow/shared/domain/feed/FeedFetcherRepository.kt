@@ -76,6 +76,8 @@ class FeedFetcherRepository internal constructor(
     private val recoveryRepository: FeedRecoveryRepository,
     // fork (Phase 4e): marks duplicate articles as read after a sync
     private val duplicateReadMarker: DuplicateReadMarker? = null,
+    // fork (Phase 4o): auto-deletes expired read articles and their cached files/images
+    private val readArticleCleaner: ReadArticleCleaner? = null,
 ) {
     private val fetchMutex = Mutex()
     private val feedToUpdate = hashSetOf<String>()
@@ -147,6 +149,7 @@ class FeedFetcherRepository internal constructor(
         updateRefreshCount()
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
+        readArticleCleaner?.cleanExpiredReadArticles()
         if (publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
         }
@@ -168,6 +171,7 @@ class FeedFetcherRepository internal constructor(
         updateRefreshCount()
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
+        readArticleCleaner?.cleanExpiredReadArticles()
         if (publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
         }
@@ -216,6 +220,7 @@ class FeedFetcherRepository internal constructor(
         isFeedSyncDone = true
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
+        readArticleCleaner?.cleanExpiredReadArticles()
         updateRefreshCount()
         if (publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
@@ -258,6 +263,7 @@ class FeedFetcherRepository internal constructor(
         val currentFilter = feedStateRepository.currentFeedFilter.value
         val oldFeedIds = databaseHelper.getOldFeedItem(timeThreshold = threshold, feedFilter = currentFilter)
         databaseHelper.deleteOldFeedItems(timeThreshold = threshold, feedFilter = currentFilter)
+        readArticleCleaner?.deleteArticleFilesFor(oldFeedIds)
         feedSyncRepository.deleteFeedItems(oldFeedIds)
         databaseHelper.cleanupOldDeletedItems()
         if (publishToFeedList) {
