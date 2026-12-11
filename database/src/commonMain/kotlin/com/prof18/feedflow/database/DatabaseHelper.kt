@@ -255,6 +255,7 @@ class DatabaseHelper(
                     url = row.url,
                     feedContent = row.content,
                     imageUrl = row.image_url,
+                    title = row.title,
                 )
             }
     }
@@ -276,6 +277,7 @@ class DatabaseHelper(
                         url = row.url,
                         feedContent = row.content,
                         imageUrl = row.image_url,
+                        title = row.title,
                     )
                 }
         }
@@ -2578,4 +2580,5 @@ data class PrefetchAssetInfo(
     val url: String,
     val feedContent: String?,
     val imageUrl: String?,
+    val title: String? = null,
 )

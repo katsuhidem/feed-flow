@@ -1053,6 +1053,30 @@ Phase 3までで日常利用できる状態になるので、ここからは使�
 - [ ] 実機で既存 DB からのマイグレーション `37 -> 38` がエラーなく完了し、既読記事が移行直後に誤削除されない。
 - [ ] 実機で「同期とストレージ」に自動削除日数の設定が表示・変更でき、同期後のログ(`ReadCleanup: ...`)で動作を確認できる。crash バッファは空。
 
+## Phase 4p 同期・先読みの進捗詳細表示
+
+人の依頼(2026-12-11)で、フィード同期中およびバックグラウンド先読み中に表示するピル(`FeedRefreshPill`)を拡張し、「今どの処理を行っていて、何をどれだけ取得しているか」が一目で分かる状況表示を追加します。
+
+### 決定(人の依頼にもとづく、2026-12-11)
+
+- **同期進捗モデル(`FeedUpdateStatus` / `SyncProgressStage`)**:
+  - `InProgressFeedUpdateStatus` に現在の工程(`SyncProgressStage`: 接続中 / フィード一覧取得 / RSS フィード取得 / FreshRSS 記事取得 / ブックマーク取得 / 既読・未読同期 / 重複記事確認 / 本文・画像先読み / 未読画像バックフィル / 自動掃除)、対象名(`currentItemLabel`: 記事タイトルやフィード名)、取得済み記事数(`fetchedItemsCount`)、新規キャッシュ画像枚数(`cachedImagesCount`)、画像キャッシュ有無(`includesImages`)を追加する。
+  - バックグラウンド先読み(`ContentPrefetchWorker`)の進捗は、`PullToRefreshBox` や「新着記事」ピル(`NewArticlesPill`)と干渉しないよう、`FeedUpdateStatus` とは独立した `BackgroundPrefetchStatus`(`StateFlow`) で公開する。
+- **各工程からの進捗通知**:
+  - `GReaderRepository.sync`: フィード一覧取得 → 記事取得(ページ・チャンクごとの累計件数 / 分母が分かる場合は `current/total`) → ブックマーク取得 → 未読・既読状態の同期(未読件数)をリアルタイムで通知する。
+  - `FeedFetcherRepository`: RSS 直接取得では完了件数 `current/total` とフィード名・取得記事数を通知し、重複確認・先読み・自動掃除の開始も通知する。
+  - `ContentPrefetcher` / `ContentPrefetchRepositoryImpl`: 同期内の即時先読み(最大15件)では `InProgressFeedUpdateStatus` に `current/total`・記事タイトル・キャッシュ済み画像枚数を通知する。バックグラウンド先読み(残りキュー・未読画像バックフィル)では `BackgroundPrefetchStatus.Running` を更新し、完了・中断時は必ず `Idle` へ戻す。
+- **ピル UI(`FeedRefreshPill`)**:
+  - 同期中(`FeedUpdateStatus.isLoading()`)を優先表示し、同期完了後で「新着記事」ピルが非表示かつバックグラウンド先読み実行中のときはバックグラウンド進捗を表示する。
+  - 分母(`total`)が確定している工程(`current > 0 && total > 0`)では確定型 `CircularProgressIndicator` を表示し、分母不明な工程では回転スピナーを表示する。
+  - 1行目に工程と件数(例: `Tailscale に接続中...`、`記事を取得中 (500件)`、`本文・画像を先読み中 4/15`、`未読の画像をキャッシュ中 12/80`)、補足がある場合は2行目に小さく 1 行省略で対象タイトルや取得画像枚数(例: `画像 18枚取得・記事タイトル…`)を表示する。
+  - 段階遷移を `SyncProgress: ...` ログに出力して実機検証できるようにする。
+
+### 完了条件
+
+- [ ] 単体テストが通る(進捗テキストの整形、`GReaderRepository` / `ContentPrefetcher` からの進捗発行と完了後の `Idle` 復帰)。
+- [ ] 実機で同期を実行したとき、各工程の進捗(`SyncProgress: ...`)がログに出て、画面上のピルに「今なにをどれだけ取得しているか」が表示される。crash バッファは空。
+
 ## Phase 5 iOS対応
 
 Android版が日常利用できる状態になってから着手し、共通コードを再利用してiOS固有の部分だけを作ります。

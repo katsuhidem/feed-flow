@@ -1,6 +1,7 @@
 package com.prof18.feedflow.shared.presentation.model
 
 import androidx.compose.runtime.Stable
+import com.prof18.feedflow.core.model.BackgroundPrefetchStatus
 import com.prof18.feedflow.core.model.FeedFilter
 import com.prof18.feedflow.core.model.FeedFontSizes
 import com.prof18.feedflow.core.model.FeedItem
@@ -27,6 +28,9 @@ data class HomeDisplayState(
     val isSyncUploadRequired: Boolean = false,
     val feedItemDisplaySettings: FeedItemDisplaySettings = FeedItemDisplaySettings(),
     val pendingNewArticlesCount: Int = 0,
+    // fork (Phase 4p): background prefetch progress & tailnet startup indicator
+    val backgroundPrefetchStatus: BackgroundPrefetchStatus = BackgroundPrefetchStatus.Idle,
+    val isTailnetStarting: Boolean = false,
 )
 
 @Stable

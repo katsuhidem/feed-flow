@@ -2,6 +2,7 @@ package com.prof18.feedflow.shared.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.prof18.feedflow.core.model.BackgroundPrefetchStatus
 import com.prof18.feedflow.core.model.CategoryId
 import com.prof18.feedflow.core.model.CategoryName
 import com.prof18.feedflow.core.model.CategoryNameValidationResult
@@ -29,6 +30,7 @@ import com.prof18.feedflow.core.model.trimmed
 import com.prof18.feedflow.core.utils.withSuspensionGuard
 import com.prof18.feedflow.shared.data.FeedAppearanceSettingsRepository
 import com.prof18.feedflow.shared.data.SettingsRepository
+import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchRepository
 import com.prof18.feedflow.shared.domain.feed.FeedActionsRepository
 import com.prof18.feedflow.shared.domain.feed.FeedFetcherRepository
 import com.prof18.feedflow.shared.domain.feed.FeedFontSizeRepository
@@ -80,10 +82,14 @@ class HomeViewModel internal constructor(
     private val feedFetcherRepository: FeedFetcherRepository,
     private val getNextFeedFilterOrNullUseCase: GetNextFeedFilterOrNullUseCase,
     private val readerContentCacheMigration: ReaderContentCacheMigration,
+    // fork (Phase 4p): expose background content/image prefetch progress to the Home status pill
+    contentPrefetchRepository: ContentPrefetchRepository? = null,
 ) : ViewModel() {
 
     // Loading
     val loadingState: StateFlow<FeedUpdateStatus> = feedStateRepository.updateState
+    val backgroundPrefetchStatus: StateFlow<BackgroundPrefetchStatus> =
+        contentPrefetchRepository?.backgroundStatus ?: MutableStateFlow(BackgroundPrefetchStatus.Idle)
 
     // Feeds
     val feedState: StateFlow<ImmutableList<FeedItem>> = feedStateRepository.feedState

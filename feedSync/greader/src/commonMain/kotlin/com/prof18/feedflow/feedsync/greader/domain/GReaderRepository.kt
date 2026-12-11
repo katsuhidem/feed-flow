@@ -83,8 +83,11 @@ class GReaderRepository internal constructor(
             databaseHelper.deleteAll()
         }
 
-    suspend fun sync(): DataResult<Unit> = withContext(dispatcherProvider.io) {
+    suspend fun sync(
+        onProgress: (GReaderSyncProgress) -> Unit = {},
+    ): DataResult<Unit> = withContext(dispatcherProvider.io) {
         logger.d { "Sync started" }
+        onProgress(GReaderSyncProgress.FetchingSources)
 
         val categoriesResult = fetchFeedSourcesAndCategories()
         if (categoriesResult.isError()) {
@@ -94,12 +97,16 @@ class GReaderRepository internal constructor(
         val lastUpdate = networkSettings.getLastSyncDate()
         val feedSources = databaseHelper.getFeedSources()
 
+        onProgress(GReaderSyncProgress.FetchingArticles(fetchedCount = 0, totalCount = 0))
         val readingListResult = if (usesItemIdsSync()) {
             fetchContentWithItemIds(
                 stream = Stream.ReadingList(),
                 excludedStream = Stream.Read(),
                 since = lastUpdate,
                 feedSources = feedSources,
+                onChunkFetched = { fetched, total ->
+                    onProgress(GReaderSyncProgress.FetchingArticles(fetchedCount = fetched, totalCount = total))
+                },
             )
         } else {
             fetchContent(
@@ -115,17 +122,24 @@ class GReaderRepository internal constructor(
                     )
                 },
                 feedSources = feedSources,
+                onPageFetched = { fetched ->
+                    onProgress(GReaderSyncProgress.FetchingArticles(fetchedCount = fetched, totalCount = 0))
+                },
             )
         }
         if (readingListResult.isError()) {
             return@withContext readingListResult
         }
 
+        onProgress(GReaderSyncProgress.FetchingStarred(fetchedCount = 0, totalCount = 0))
         val starredResult = if (usesItemIdsSync()) {
             fetchContentWithItemIds(
                 stream = Stream.Starred(),
                 since = lastUpdate,
                 feedSources = feedSources,
+                onChunkFetched = { fetched, total ->
+                    onProgress(GReaderSyncProgress.FetchingStarred(fetchedCount = fetched, totalCount = total))
+                },
             )
         } else {
             fetchContent(
@@ -137,12 +151,16 @@ class GReaderRepository internal constructor(
                     )
                 },
                 feedSources = feedSources,
+                onPageFetched = { fetched ->
+                    onProgress(GReaderSyncProgress.FetchingStarred(fetchedCount = fetched, totalCount = 0))
+                },
             )
         }
         if (starredResult.isError()) {
             return@withContext starredResult
         }
 
+        onProgress(GReaderSyncProgress.SyncingStatus(unreadCount = 0))
         parZip(
             ctx = dispatcherProvider.io,
             { fetchStarredItems() },
@@ -151,9 +169,9 @@ class GReaderRepository internal constructor(
             val results = starredItemsResult + unreadItemsResult
 
             if (results.allSuccess()) {
-                databaseHelper.updateFeedItemReadStatus(
-                    unreadItemsResult.requireSuccess().map { it.getHexID() },
-                )
+                val unreadIds = unreadItemsResult.requireSuccess().map { it.getHexID() }
+                onProgress(GReaderSyncProgress.SyncingStatus(unreadCount = unreadIds.size))
+                databaseHelper.updateFeedItemReadStatus(unreadIds)
                 databaseHelper.updateFeedItemBookmarkStatus(
                     starredItemsResult.requireSuccess().map { it.getHexID() },
                 )
@@ -405,6 +423,7 @@ class GReaderRepository internal constructor(
     private suspend fun fetchContent(
         block: suspend (continuation: String?) -> DataResult<StreamItemsContentsDTO>,
         feedSources: List<FeedSource>,
+        onPageFetched: (fetchedCount: Int) -> Unit = {},
     ): DataResult<Unit> {
         logger.d { "Fetching reading list items" }
         var currentContinuation: String? = null
@@ -422,6 +441,7 @@ class GReaderRepository internal constructor(
             result.onSuccessSuspend { items ->
                 logger.d { "Reading list items: ${items.items.size}" }
                 itemsToSave.addAll(items.items)
+                onPageFetched(itemsToSave.size)
                 currentContinuation = items.continuation
                 count++
                 if (currentContinuation != null) {
@@ -453,6 +473,7 @@ class GReaderRepository internal constructor(
         excludedStream: Stream? = null,
         since: Long?,
         feedSources: List<FeedSource>,
+        onChunkFetched: (fetchedCount: Int, totalCount: Int) -> Unit = { _, _ -> },
     ): DataResult<Unit> {
         var idsResult = fetchItemIds(stream = stream, excludedStream = excludedStream, since = since)
         if (idsResult.isError()) {
@@ -487,6 +508,7 @@ class GReaderRepository internal constructor(
         }
 
         val itemsToSave = mutableListOf<ItemContentDTO>()
+        onChunkFetched(0, itemIds.size)
         for (chunk in itemIds.chunked(ITEM_CONTENTS_CHUNK_SIZE)) {
             val contentResult = gReaderClient.getItemContents(chunk)
             if (contentResult.isError()) {
@@ -495,6 +517,7 @@ class GReaderRepository internal constructor(
             }
             contentResult.onSuccessSuspend { items ->
                 itemsToSave.addAll(items.items)
+                onChunkFetched(itemsToSave.size.coerceAtMost(itemIds.size), itemIds.size)
             }
         }
 
@@ -621,3 +644,11 @@ internal data class CategoryUpdate(
     val addCategoryId: String? = null,
     val removeCategoryId: String? = null,
 )
+
+/** fork (Phase 4p): fine-grained progress events reported during [GReaderRepository.sync]. */
+sealed interface GReaderSyncProgress {
+    data object FetchingSources : GReaderSyncProgress
+    data class FetchingArticles(val fetchedCount: Int, val totalCount: Int) : GReaderSyncProgress
+    data class FetchingStarred(val fetchedCount: Int, val totalCount: Int) : GReaderSyncProgress
+    data class SyncingStatus(val unreadCount: Int) : GReaderSyncProgress
+}

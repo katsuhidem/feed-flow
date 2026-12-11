@@ -42,6 +42,8 @@ import com.prof18.feedflow.shared.presentation.model.NextFeedPreviewState.NextFe
 import com.prof18.feedflow.shared.presentation.model.NextFeedPreviewState.NextFeedPreviewEnabledState
 import com.prof18.feedflow.shared.presentation.model.UIErrorState
 import com.prof18.feedflow.shared.presentation.model.syncErrorMessage
+import io.github.katsuhidem.tailnet.TailnetController
+import io.github.katsuhidem.tailnet.TailnetState
 import org.koin.compose.koinInject
 
 @Composable
@@ -61,11 +63,14 @@ internal fun HomeScreen(
 ) {
     val browserManager = koinInject<BrowserManager>()
     val changeFeedCategoryViewModel: ChangeFeedCategoryViewModel = koinInject()
+    val tailnetController: TailnetController = koinInject()
     var isDockedDrawerVisible by rememberSaveable {
         mutableStateOf(homeViewModel.getLargeScreenSidebarVisible() ?: true)
     }
 
     val loadingState by homeViewModel.loadingState.collectAsStateWithLifecycle()
+    val backgroundPrefetchStatus by homeViewModel.backgroundPrefetchStatus.collectAsStateWithLifecycle()
+    val tailnetState by tailnetController.state.collectAsStateWithLifecycle()
     val feedState by homeViewModel.feedState.collectAsStateWithLifecycle()
     val navDrawerState by homeViewModel.navDrawerState.collectAsStateWithLifecycle()
     val currentFeedFilter by homeViewModel.currentFeedFilter.collectAsStateWithLifecycle()
@@ -148,6 +153,8 @@ internal fun HomeScreen(
         nextFeedPreviewState,
         feedItemDisplaySettings,
         pendingNewArticlesCount,
+        backgroundPrefetchStatus,
+        tailnetState,
     ) {
         HomeDisplayState(
             feedItems = feedState,
@@ -164,6 +171,8 @@ internal fun HomeScreen(
             nextFeedDisplayState = nextFeedPreviewState.asDisplayState(),
             feedItemDisplaySettings = feedItemDisplaySettings,
             pendingNewArticlesCount = pendingNewArticlesCount,
+            backgroundPrefetchStatus = backgroundPrefetchStatus,
+            isTailnetStarting = tailnetState is TailnetState.Starting,
         )
     }
 

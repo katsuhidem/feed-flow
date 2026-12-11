@@ -256,7 +256,7 @@ class ReadArticleCleanerTest : KoinTestBase() {
         }
 
         override fun isEnabled(): Boolean = true
-        override suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?) = Unit
+        override suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?): Int = 0
         override fun isBackfilled(articleId: String): Boolean = false
         override fun markBackfilled(articleId: String) = Unit
         override suspend fun removeArticleAssets(

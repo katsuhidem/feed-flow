@@ -1,12 +1,17 @@
 package com.prof18.feedflow.shared.domain.contentprefetch
 
 import co.touchlab.kermit.Logger
+import com.prof18.feedflow.core.model.BackgroundPrefetchStatus
 import com.prof18.feedflow.core.model.FeedOrder
 import com.prof18.feedflow.core.model.PrefetchQueueItem
+import com.prof18.feedflow.core.model.SyncProgressStage
 import com.prof18.feedflow.database.DatabaseHelper
 import com.prof18.feedflow.shared.data.FeedAppearanceSettingsRepository
 import com.prof18.feedflow.shared.domain.feeditem.FeedItemContentFileHandler
 import com.prof18.feedflow.shared.domain.feeditem.ReaderContentFetcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal class ContentPrefetcher(
     private val logger: Logger,
@@ -19,26 +24,84 @@ internal class ContentPrefetcher(
     private val assetCache: OfflineAssetCache? = null,
     private val feedAppearanceSettingsRepository: FeedAppearanceSettingsRepository? = null,
 ) {
+    internal data class PrefetchItemOutcome(
+        val allowed: Boolean,
+        val title: String?,
+        val fetchedImages: Int,
+    )
+
+    private val backgroundStatusMutableState =
+        MutableStateFlow<BackgroundPrefetchStatus>(BackgroundPrefetchStatus.Idle)
+    val backgroundStatus: StateFlow<BackgroundPrefetchStatus> = backgroundStatusMutableState.asStateFlow()
+
     suspend fun prefetchQueuedBatch() {
         val queuedItems = databaseHelper.getNextPrefetchBatch()
         logger.d { "Processing ${queuedItems.size} queued items" }
-        for (item in queuedItems) {
-            if (!prefetch(item)) return
+        val cacheAssets = assetCache?.isEnabled() == true
+        var processed = 0
+        var totalImages = 0
+        try {
+            if (queuedItems.isNotEmpty() && gate?.allowsPrefetch() != false) {
+                backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                    stage = SyncProgressStage.PREFETCHING_CONTENT,
+                    completedCount = 0,
+                    totalCount = queuedItems.size,
+                    cachedImagesCount = 0,
+                    includesImages = cacheAssets,
+                )
+            }
+            for (item in queuedItems) {
+                val outcome = prefetchWithDetails(
+                    item = item,
+                    onStart = { title, includesImages ->
+                        backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                            stage = SyncProgressStage.PREFETCHING_CONTENT,
+                            completedCount = processed,
+                            totalCount = queuedItems.size,
+                            currentItemLabel = title,
+                            cachedImagesCount = totalImages,
+                            includesImages = includesImages,
+                        )
+                    },
+                )
+                if (!outcome.allowed) return
+                processed++
+                totalImages += outcome.fetchedImages
+                backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                    stage = SyncProgressStage.PREFETCHING_CONTENT,
+                    completedCount = processed,
+                    totalCount = queuedItems.size,
+                    currentItemLabel = outcome.title,
+                    cachedImagesCount = totalImages,
+                    includesImages = cacheAssets,
+                )
+            }
+            backfillUnreadAssets()
+        } finally {
+            backgroundStatusMutableState.value = BackgroundPrefetchStatus.Idle
         }
-        backfillUnreadAssets()
     }
 
     /**
      * @return false when the app holds prefetching back (fork, Phase 4a): nothing was fetched and
      *   the item is still queued and unfetched
      */
-    suspend fun prefetch(item: PrefetchQueueItem): Boolean {
+    suspend fun prefetch(item: PrefetchQueueItem): Boolean = prefetchWithDetails(item).allowed
+
+    internal suspend fun prefetchWithDetails(
+        item: PrefetchQueueItem,
+        onStart: (title: String?, includesImages: Boolean) -> Unit = { _, _ -> },
+    ): PrefetchItemOutcome {
         if (gate?.allowsPrefetch() == false) {
             logger.i { "Prefetch held: not allowed on this connection" }
-            return false
+            return PrefetchItemOutcome(allowed = false, title = null, fetchedImages = 0)
         }
-        logger.d { "Prefetching: ${item.feedItemId}" }
         val cacheAssets = assetCache?.isEnabled() == true
+        val assetInfo = databaseHelper.getPrefetchAssetInfo(item.feedItemId)
+        val title = assetInfo?.title?.takeIf { it.isNotBlank() }
+        onStart(title, cacheAssets)
+
+        logger.d { "Prefetching: ${item.feedItemId}" }
         val result = readerContentFetcher.fetchForPrefetch(
             feedItemId = item.feedItemId,
             url = item.url,
@@ -52,20 +115,20 @@ internal class ContentPrefetcher(
         } else {
             logger.d { "Parse failed for: ${item.feedItemId}, skipping permanently" }
         }
+        var fetchedImages = 0
         if (cacheAssets && assetCache != null) {
-            val assetInfo = databaseHelper.getPrefetchAssetInfo(item.feedItemId)
             val urls = extractCacheableImageUrls(
                 htmlFragments = listOf(result.extractedHtml, assetInfo?.feedContent, result.rawHtml),
                 baseUrl = item.url,
                 heroImageUrl = assetInfo?.imageUrl,
             )
-            assetCache.cacheArticleImages(item.feedItemId, urls, assetInfo?.imageUrl)
+            fetchedImages = assetCache.cacheArticleImages(item.feedItemId, urls, assetInfo?.imageUrl)
             assetCache.markBackfilled(item.feedItemId)
         }
         // Failed items are marked as fetched too: prefetch is best-effort.
         databaseHelper.updateContentFetchedStatus(item.feedItemId, fetched = true)
         databaseHelper.removePrefetchQueueItem(item.feedItemId)
-        return true
+        return PrefetchItemOutcome(allowed = true, title = title, fetchedImages = fetchedImages)
     }
 
     /**
@@ -81,29 +144,51 @@ internal class ContentPrefetcher(
         if (candidates.isEmpty()) return
         logger.i { "OfflineCache: backfill start count=${candidates.size}" }
         var processed = 0
-        for (item in candidates) {
-            if (gate?.allowsPrefetch() == false) {
-                logger.i { "OfflineCache: backfill paused (connection changed) processed=$processed" }
-                return
-            }
-            val extractedHtml = fileHandler?.loadFeedItemContent(item.feedItemId)
-            var rawHtml = fileHandler?.loadRawWebHtml(item.feedItemId)
-            if (extractedHtml == null && rawHtml == null && item.url.isNotBlank()) {
-                rawHtml = readerContentFetcher.fetchRawWebHtml(item.feedItemId, item.url)
-                if (rawHtml != null) {
-                    logger.i { "OfflineCache: backfill saved raw HTML for ${item.feedItemId}" }
+        var totalImages = 0
+        try {
+            for (item in candidates) {
+                if (gate?.allowsPrefetch() == false) {
+                    logger.i { "OfflineCache: backfill paused (connection changed) processed=$processed" }
+                    return
                 }
+                val title = item.title?.takeIf { it.isNotBlank() }
+                backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                    stage = SyncProgressStage.BACKFILLING_ASSETS,
+                    completedCount = processed,
+                    totalCount = candidates.size,
+                    currentItemLabel = title,
+                    cachedImagesCount = totalImages,
+                    includesImages = true,
+                )
+                val extractedHtml = fileHandler?.loadFeedItemContent(item.feedItemId)
+                var rawHtml = fileHandler?.loadRawWebHtml(item.feedItemId)
+                if (extractedHtml == null && rawHtml == null && item.url.isNotBlank()) {
+                    rawHtml = readerContentFetcher.fetchRawWebHtml(item.feedItemId, item.url)
+                    if (rawHtml != null) {
+                        logger.i { "OfflineCache: backfill saved raw HTML for ${item.feedItemId}" }
+                    }
+                }
+                val urls = extractCacheableImageUrls(
+                    htmlFragments = listOf(extractedHtml, item.feedContent, rawHtml),
+                    baseUrl = item.url,
+                    heroImageUrl = item.imageUrl,
+                )
+                totalImages += cache.cacheArticleImages(item.feedItemId, urls, item.imageUrl)
+                cache.markBackfilled(item.feedItemId)
+                processed++
+                backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                    stage = SyncProgressStage.BACKFILLING_ASSETS,
+                    completedCount = processed,
+                    totalCount = candidates.size,
+                    currentItemLabel = title,
+                    cachedImagesCount = totalImages,
+                    includesImages = true,
+                )
             }
-            val urls = extractCacheableImageUrls(
-                htmlFragments = listOf(extractedHtml, item.feedContent, rawHtml),
-                baseUrl = item.url,
-                heroImageUrl = item.imageUrl,
-            )
-            cache.cacheArticleImages(item.feedItemId, urls, item.imageUrl)
-            cache.markBackfilled(item.feedItemId)
-            processed++
+            logger.i { "OfflineCache: backfill done processed=$processed" }
+        } finally {
+            backgroundStatusMutableState.value = BackgroundPrefetchStatus.Idle
         }
-        logger.i { "OfflineCache: backfill done processed=$processed" }
     }
 
     private companion object {

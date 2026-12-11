@@ -11,8 +11,11 @@ interface OfflineAssetCache {
     /** True when the user enabled Wi-Fi image & raw web page caching. */
     fun isEnabled(): Boolean
 
-    /** Downloads and caches [imageUrls], and warms list thumbnails for [heroImageUrl]. */
-    suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?)
+    /**
+     * Downloads and caches [imageUrls], and warms list thumbnails for [heroImageUrl].
+     * Returns the number of newly downloaded images saved into the disk cache.
+     */
+    suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?): Int
 
     /** True if [articleId] has already been backfilled for offline asset caching. */
     fun isBackfilled(articleId: String): Boolean

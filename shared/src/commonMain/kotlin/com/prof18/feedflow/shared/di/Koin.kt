@@ -345,6 +345,8 @@ private fun getCoreModule(appConfig: AppConfig) = module {
             feedFetcherRepository = get(),
             getNextFeedFilterOrNullUseCase = get(),
             readerContentCacheMigration = get(),
+            // fork (Phase 4p)
+            contentPrefetchRepository = get(),
         )
     }
 

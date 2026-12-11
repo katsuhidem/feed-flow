@@ -137,7 +137,10 @@ internal class FeedStateRepository(
             val settings = feedAppearanceSettingsRepository.getFeedItemMappingSettings()
 
             if (feeds.isNotEmpty()) {
-                updateMutableState.update { FinishedFeedUpdateStatus }
+                // fork (Phase 4p): do not clobber an active sync's progress status when loading local DB items
+                updateMutableState.update { current ->
+                    if (current.isLoading()) current else FinishedFeedUpdateStatus
+                }
             }
             val items = withTitleTranslations(
                 feeds.map {

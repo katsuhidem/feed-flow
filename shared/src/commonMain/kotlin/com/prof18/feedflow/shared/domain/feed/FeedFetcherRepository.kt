@@ -18,14 +18,17 @@ import com.prof18.feedflow.core.model.InProgressFeedUpdateStatus
 import com.prof18.feedflow.core.model.NetworkFailure
 import com.prof18.feedflow.core.model.NoFeedSourcesStatus
 import com.prof18.feedflow.core.model.StartedFeedUpdateStatus
+import com.prof18.feedflow.core.model.SyncProgressStage
 import com.prof18.feedflow.core.model.onErrorSuspend
 import com.prof18.feedflow.core.utils.DispatcherProvider
 import com.prof18.feedflow.database.DatabaseHelper
 import com.prof18.feedflow.database.isDatabaseFailure
 import com.prof18.feedflow.feedsync.feedbin.domain.FeedbinRepository
 import com.prof18.feedflow.feedsync.greader.domain.GReaderRepository
+import com.prof18.feedflow.feedsync.greader.domain.GReaderSyncProgress
 import com.prof18.feedflow.shared.data.SettingsRepository
 import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchRepository
+import com.prof18.feedflow.shared.domain.contentprefetch.SyncPrefetchProgress
 import com.prof18.feedflow.shared.domain.feed.httpcache.FeedHttpCacheStore
 import com.prof18.feedflow.shared.domain.feed.httpcache.FeedHttpValidators
 import com.prof18.feedflow.shared.domain.feed.httpcache.FeedRefreshScheduler
@@ -135,21 +138,43 @@ class FeedFetcherRepository internal constructor(
         if (feedSourceUrls.isEmpty()) {
             feedStateRepository.emitUpdateStatus(NoFeedSourcesStatus)
         } else {
-            val syncResult = gReaderRepository.sync()
+            val syncResult = gReaderRepository.sync { progress ->
+                emitGReaderProgress(progress)
+            }
             syncResult.onErrorSuspend { failure ->
                 feedStateRepository.emitErrorState(SyncError(failure.toGReaderSyncErrorCode()))
             }
             // fork (Phase 4e): only after a complete sync, when the read states match the server
-            if (syncResult.isSuccess()) duplicateReadMarker?.afterSync()
+            if (syncResult.isSuccess() && duplicateReadMarker != null) {
+                emitProgress(
+                    InProgressFeedUpdateStatus(
+                        refreshedFeedCount = 0,
+                        totalFeedCount = 0,
+                        stage = SyncProgressStage.CHECKING_DUPLICATES,
+                    ),
+                )
+                duplicateReadMarker.afterSync()
+            }
         }
         // If the sync is skipped quickly, sometimes the loading spinner stays out
         delay(50.milliseconds)
-        contentPrefetchRepository.prefetchContent()
-        isFeedSyncDone = true
-        updateRefreshCount()
+        contentPrefetchRepository.prefetchContent { progress ->
+            emitPrefetchProgress(progress)
+        }
         // After fetching new feeds, delete old ones based on user settings
+        if (feedSourceUrls.isNotEmpty()) {
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = 0,
+                    totalFeedCount = 0,
+                    stage = SyncProgressStage.CLEANING_UP,
+                ),
+            )
+        }
         cleanOldFeeds(publishToFeedList)
         readArticleCleaner?.cleanExpiredReadArticles()
+        isFeedSyncDone = true
+        updateRefreshCount()
         if (publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
         }
@@ -160,6 +185,13 @@ class FeedFetcherRepository internal constructor(
         if (feedSourceUrls.isEmpty()) {
             feedStateRepository.emitUpdateStatus(NoFeedSourcesStatus)
         } else {
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = 0,
+                    totalFeedCount = 0,
+                    stage = SyncProgressStage.FETCHING_ARTICLES,
+                ),
+            )
             feedbinRepository.sync()
                 .onErrorSuspend {
                     feedStateRepository.emitErrorState(SyncError(FeedSyncError.SyncFeedsFailed))
@@ -167,11 +199,20 @@ class FeedFetcherRepository internal constructor(
         }
         // If the sync is skipped quickly, sometimes the loading spinner stays out
         delay(50.milliseconds)
-        isFeedSyncDone = true
-        updateRefreshCount()
+        if (feedSourceUrls.isNotEmpty()) {
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = 0,
+                    totalFeedCount = 0,
+                    stage = SyncProgressStage.CLEANING_UP,
+                ),
+            )
+        }
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
         readArticleCleaner?.cleanExpiredReadArticles()
+        isFeedSyncDone = true
+        updateRefreshCount()
         if (publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
         }
@@ -198,10 +239,11 @@ class FeedFetcherRepository internal constructor(
         if (!isFirstLaunch && publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
         }
-        feedStateRepository.emitUpdateStatus(
+        emitProgress(
             InProgressFeedUpdateStatus(
                 refreshedFeedCount = 0,
                 totalFeedCount = feedSourceUrls.size,
+                stage = SyncProgressStage.FETCHING_FEEDS,
             ),
         )
 
@@ -213,36 +255,114 @@ class FeedFetcherRepository internal constructor(
 
         feedSyncRepository.syncFeedItems()
         // fork (Phase 4e)
-        duplicateReadMarker?.afterSync()
+        if (duplicateReadMarker != null) {
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = 0,
+                    totalFeedCount = 0,
+                    stage = SyncProgressStage.CHECKING_DUPLICATES,
+                ),
+            )
+            duplicateReadMarker.afterSync()
+        }
         // If the sync is skipped quickly, sometimes the loading spinner stays out
         delay(50.milliseconds)
-        contentPrefetchRepository.prefetchContent()
-        isFeedSyncDone = true
+        contentPrefetchRepository.prefetchContent { progress ->
+            emitPrefetchProgress(progress)
+        }
+        emitProgress(
+            InProgressFeedUpdateStatus(
+                refreshedFeedCount = 0,
+                totalFeedCount = 0,
+                stage = SyncProgressStage.CLEANING_UP,
+            ),
+        )
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
         readArticleCleaner?.cleanExpiredReadArticles()
+        isFeedSyncDone = true
         updateRefreshCount()
         if (publishToFeedList) {
             feedStateRepository.publishFetchedFeeds()
         }
     }
 
-    private fun updateRefreshCount() {
+    private fun emitGReaderProgress(progress: GReaderSyncProgress) {
+        val status = when (progress) {
+            GReaderSyncProgress.FetchingSources -> InProgressFeedUpdateStatus(
+                refreshedFeedCount = 0,
+                totalFeedCount = 0,
+                stage = SyncProgressStage.FETCHING_SOURCES,
+            )
+
+            is GReaderSyncProgress.FetchingArticles -> InProgressFeedUpdateStatus(
+                refreshedFeedCount = progress.fetchedCount,
+                totalFeedCount = progress.totalCount,
+                stage = SyncProgressStage.FETCHING_ARTICLES,
+                fetchedItemsCount = progress.fetchedCount,
+            )
+
+            is GReaderSyncProgress.FetchingStarred -> InProgressFeedUpdateStatus(
+                refreshedFeedCount = progress.fetchedCount,
+                totalFeedCount = progress.totalCount,
+                stage = SyncProgressStage.FETCHING_STARRED,
+                fetchedItemsCount = progress.fetchedCount,
+            )
+
+            is GReaderSyncProgress.SyncingStatus -> InProgressFeedUpdateStatus(
+                refreshedFeedCount = 0,
+                totalFeedCount = 0,
+                stage = SyncProgressStage.SYNCING_STATUS,
+                fetchedItemsCount = progress.unreadCount,
+            )
+        }
+        emitProgress(status)
+    }
+
+    private fun emitPrefetchProgress(progress: SyncPrefetchProgress) {
+        emitProgress(
+            InProgressFeedUpdateStatus(
+                refreshedFeedCount = progress.completedCount,
+                totalFeedCount = progress.totalCount,
+                stage = SyncProgressStage.PREFETCHING_CONTENT,
+                currentItemLabel = progress.currentTitle,
+                cachedImagesCount = progress.cachedImagesCount,
+                includesImages = progress.includesImages,
+            ),
+        )
+    }
+
+    private fun emitProgress(status: InProgressFeedUpdateStatus) {
+        logger.i {
+            "SyncProgress: stage=${status.stage} count=${status.refreshedFeedCount}/${status.totalFeedCount} " +
+                "items=${status.fetchedItemsCount} images=${status.cachedImagesCount} " +
+                "label=${status.currentItemLabel?.take(32) ?: "-"}"
+        }
+        feedStateRepository.emitUpdateStatus(status)
+    }
+
+    private fun updateRefreshCount(
+        currentFeedTitle: String? = null,
+        fetchedItemsCount: Int = 0,
+    ) {
         val oldUpdate = feedStateRepository.updateState.value
         val refreshedFeedCount = oldUpdate.refreshedFeedCount + 1
         val totalFeedCount = oldUpdate.totalFeedCount
 
         if (feedToUpdate.isEmpty() && isFeedSyncDone) {
+            logger.i { "SyncProgress: stage=FINISHED" }
             feedStateRepository.emitUpdateStatus(
                 FinishedFeedUpdateStatus,
             )
         } else {
-            feedStateRepository.emitUpdateStatus(
-                InProgressFeedUpdateStatus(
-                    refreshedFeedCount = refreshedFeedCount.coerceAtMost(totalFeedCount),
-                    totalFeedCount = totalFeedCount,
-                ),
+            val nextStatus = InProgressFeedUpdateStatus(
+                refreshedFeedCount = refreshedFeedCount.coerceAtMost(totalFeedCount),
+                totalFeedCount = totalFeedCount,
+                stage = SyncProgressStage.FETCHING_FEEDS,
+                currentItemLabel = currentFeedTitle,
+                fetchedItemsCount = fetchedItemsCount,
             )
+            emitProgress(nextStatus)
         }
     }
 
@@ -391,7 +511,10 @@ class FeedFetcherRepository internal constructor(
                 } else {
                     logger.d { "Refresh window not expired, skipping: ${feedSource.url}" }
                     feedToUpdate.remove(feedSource.url)
-                    updateRefreshCount()
+                    updateRefreshCount(
+                        currentFeedTitle = feedSource.title,
+                        fetchedItemsCount = allFeedItems.size,
+                    )
                     null
                 }
             }
@@ -406,7 +529,6 @@ class FeedFetcherRepository internal constructor(
             }
             .collect { result ->
                 feedToUpdate.remove(result.feedSource.url)
-                updateRefreshCount()
                 val cacheInfo = buildUpdatedCacheInfo(
                     result = result,
                     previousCacheInfo = cacheInfoById[result.feedSource.id],
@@ -429,6 +551,10 @@ class FeedFetcherRepository internal constructor(
                         databaseHelper.updateFeedSourcesCacheInfo(listOf(cacheInfo))
                     }
                 }
+                updateRefreshCount(
+                    currentFeedTitle = result.feedSource.title,
+                    fetchedItemsCount = allFeedItems.size,
+                )
                 result.recoveryUpdate?.let { applyRecoveryUpdate(it, ticket) }
             }
 

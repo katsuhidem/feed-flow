@@ -1,9 +1,23 @@
 # STATUS
 
-最終更新: 2026-12-01(エージェント。Phase 4o は完了し、人の指示で main にマージ済み。次は Phase 4 の項目から、使ってみて不足を感じたものに着手する)
+最終更新: 2026-12-11(エージェント。Phase 4p を `phase/4p` ブランチで実装・単体テスト・実機確認まで完了し、プッシュ済み。人の確認と `main` へのマージ待ち)
 
 ## 現在地
 
+- フェーズ: Phase 4p(同期・先読みの進捗詳細表示)を `phase/4p` ブランチで実装・検証済み(2026-12-11。ブランチ `phase/4p` は `phase/4o` 先頭 `351ccb415` から作成。計画は `docs/PLAN.md`「Phase 4p」)
+  - 実装:
+    - `core/.../FeedUpdateStatus.kt`: `SyncProgressStage` enum(接続中 / フィード一覧 / RSS フィード / FreshRSS 記事 / ブックマーク / 既読・未読同期 / 重複確認 / 本文・画像先読み / 未読画像バックフィル / 自動掃除)を追加し、`InProgressFeedUpdateStatus` へ対象名・取得記事数・新規キャッシュ画像枚数・画像キャッシュ有無を追加。また `PullToRefreshBox` や `NewArticlesPill` と干渉しないよう、バックグラウンド先読み専用の `BackgroundPrefetchStatus`(`Idle` / `Running`) を分離して定義
+    - `feedSync/greader/.../GReaderRepository.kt`: `sync(onProgress)` からフィード一覧取得・記事ページ/チャンク取得・ブックマーク取得・未読/既読同期(未読件数)の各ステップを進捗通知
+    - `database/.../FeedItem.sq` / `DatabaseHelper.kt` / `shared/.../contentprefetch/OfflineAssetCache.kt` / `androidApp/.../datause/AndroidOfflineAssetCache.kt`: `PrefetchAssetInfo` に `title` を追加し、`cacheArticleImages` が新規キャッシュ画像枚数を返すように変更
+    - `shared/.../contentprefetch/ContentPrefetcher.kt` / `ContentPrefetchRepository.kt` / `ContentPrefetchRepositoryImpl.kt` / `HomeViewModel.kt` / `Koin.kt`: 同期中の即時先読み(最大 15 件)の件数・タイトル・画像枚数をリアルタイム通知し、バックグラウンド先読み(残りキュー・未読バックフィル)の進捗を `backgroundStatus: StateFlow<BackgroundPrefetchStatus>` で公開(完了・中断時は必ず `Idle` へ復帰)
+    - `shared/.../feed/FeedFetcherRepository.kt`: GReader / Feedbin / RSS の全同期経路で各段階と件数・フィード名・先読み・自動掃除の進捗を `InProgressFeedUpdateStatus` として発行し、`SyncProgress: ...` ログを出力
+    - `shared/.../feed/FeedStateRepository.kt`: 起動時のローカル一覧読み込み(`getFeeds()`)が、裏で進行中の同期ステータスを `FinishedFeedUpdateStatus` で上書きしてしまう既存不具合を修正(実機確認で発見)
+    - `androidApp/.../home/FeedRefreshPill.kt` / `AndroidHomeScreenContent.kt` / `HomeScreen.android.kt` / `HomeDisplayState.kt`: 同期ピルを拡張し、Tailscale 起動中表示、各工程と件数、2行目の補足(取得画像枚数・記事タイトル/フィード名)、分母確定時の確定型 `CircularProgressIndicator`、および同期完了後のバックグラウンド先読み進捗表示に対応
+  - テスト・ビルド:
+    - `FeedRefreshPillTest` 5件(Tailscale 接続中・FreshRSS 記事件数/チャンク進捗・RSS フィード名/件数・本文/画像先読み・バックグラウンド先読みと新着ピル優先)、`OfflineAssetPrefetchTest` 1件(同期先読み進捗＋バックグラウンドバックフィルの `Running -> Idle` 遷移)、`FeedStateRepositoryTest` 1件(`getFeeds()` が同期中ステータスを上書きしない)を追加。`:shared:jvmTest`(全件)、`:feedSync:greader:jvmTest`、`:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
+  - 実機(2026-12-11 17:05、Fold8。adb で導入・起動同期ログ・スクリーンショット):
+    - 起動直後の同期中に上部ピルに `Tailscale に接続中...` が表示され、直下の記事カードとも重ならず余白が保たれていることをスクリーンショットで確認
+    - ログで `FETCHING_SOURCES` → `FETCHING_ARTICLES` → `FETCHING_STARRED` → `SYNCING_STATUS (items=896)` → `CHECKING_DUPLICATES` → `CLEANING_UP` → `FINISHED` の一連の遷移を確認。crash バッファは空
 - フェーズ: Phase 4o(既読記事と記事キャッシュの自動掃除)は完了(2026-12-01)。人の指示によりエージェントが `phase/4o` を `main` に fast-forward マージして `origin/main` へプッシュ済み(`main` と `phase/4o` は `caa613d02` で一致)。この STATUS の締めのコミットだけが、マージの後に `phase/4o` に載っている(文書だけ。次のフェーズのブランチはここから切る)。ブランチ `phase/4o` は `phase/4n` 先頭 `ccef9bc22` から作成。計画は `docs/PLAN.md`「Phase 4o」
   - 実装:
     - `database/.../migrations/38.sqm` / `FeedItem.sq` / `DatabaseHelper.kt`: `feed_item` に `read_at INTEGER` カラムと複合インデックス `idx_feed_item_read_at(is_read, is_bookmarked, read_at)` を追加。移行時に既存の既読記事へ現在時刻を設定し、移行直後に誤削除されないようにした。手動・一括・同期(`updateReadStatusFromFeedItemStatus`)のすべての既読化で `COALESCE(read_at, now)` により初回既読時刻を保持し、未読へ戻すと `NULL` に戻す。期限切れ既読記事の抽出(`selectExpiredReadItems`: `is_read=1`, `is_bookmarked=0`, `read_at < threshold`, `read_status_pending_action` に無い記事)と tombstone 記録付き削除(`deleteExpiredReadItems`)を追加
@@ -354,15 +368,16 @@
 
 ## 次の作業
 
-1. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
+1. Phase 4p(`phase/4p`)の同期・先読み時のピル表示を人が実機で確認し、問題なければ `main` へマージする
 2. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
-3. 次のフェーズのブランチは、`phase/4o` の先頭(この STATUS の締めのコミット)から切る
 
 ## 人への依頼
 
-- いま依頼していることはありません。日常で使ってみて気づいた点や、次に着手したい項目があれば知らせてください。
+- `phase/4p`(同期・先読みの進捗詳細表示)を実機(Fold8)へ導入済みです。新着記事があるタイミングでの同期や先読み中のピル表示(工程・件数・画像数/タイトル)を確認し、問題なければ `main` へのマージ可否を知らせてください。
 
 ## 人からの連絡
+
+- 2026-12-11: フィード同期中のツールチップに、今なにをどれだけ取得しているかの状況表示を追加してほしい(Phase 4p)。
 
 - 2026-12-01: Phase 4o を `main` へマージするよう指示。
 

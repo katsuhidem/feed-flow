@@ -2,6 +2,8 @@ package com.prof18.feedflow.shared.domain.feed
 
 import com.prof18.feedflow.core.model.FeedOrder
 import com.prof18.feedflow.core.model.FeedSource
+import com.prof18.feedflow.core.model.InProgressFeedUpdateStatus
+import com.prof18.feedflow.core.model.SyncProgressStage
 import com.prof18.feedflow.database.DatabaseHelper
 import com.prof18.feedflow.shared.data.FeedAppearanceSettingsRepository
 import com.prof18.feedflow.shared.test.KoinTestBase
@@ -186,6 +188,24 @@ class FeedStateRepositoryTest : KoinTestBase() {
 
         assertEquals(0, repository.pendingNewArticlesState.value)
         assertTrue(repository.setFeedListAwayFromTop(false))
+    }
+
+    @Test
+    fun `getFeeds preserves active sync progress status while loading`() = runTest(testDispatcher) {
+        val source = createSource("source-1")
+        insertSources(source)
+        insertItem("existing", 1, source)
+        val inProgress = InProgressFeedUpdateStatus(
+            refreshedFeedCount = 3,
+            totalFeedCount = 15,
+            stage = SyncProgressStage.PREFETCHING_CONTENT,
+            currentItemLabel = "Article",
+        )
+        repository.emitUpdateStatus(inProgress)
+
+        repository.getFeeds()
+
+        assertEquals(inProgress, repository.updateState.value)
     }
 
     private suspend fun insertSources(vararg sources: FeedSource) {

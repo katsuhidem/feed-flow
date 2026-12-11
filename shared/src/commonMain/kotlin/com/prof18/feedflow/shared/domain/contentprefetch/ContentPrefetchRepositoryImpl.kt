@@ -1,6 +1,7 @@
 package com.prof18.feedflow.shared.domain.contentprefetch
 
 import co.touchlab.kermit.Logger
+import com.prof18.feedflow.core.model.BackgroundPrefetchStatus
 import com.prof18.feedflow.core.model.PrefetchQueueItem
 import com.prof18.feedflow.database.DatabaseHelper
 import com.prof18.feedflow.shared.data.SettingsRepository
@@ -8,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 
@@ -19,9 +21,13 @@ internal class ContentPrefetchRepositoryImpl(
     private val backgroundPrefetchScheduler: BackgroundPrefetchScheduler,
 ) : ContentPrefetchRepository {
 
+    override val backgroundStatus: StateFlow<BackgroundPrefetchStatus> = contentPrefetcher.backgroundStatus
+
     private var immediateJob: Job? = null
 
-    override suspend fun prefetchContent() = coroutineScope {
+    override suspend fun prefetchContent() = prefetchContent {}
+
+    override suspend fun prefetchContent(onProgress: (SyncPrefetchProgress) -> Unit) = coroutineScope {
         if (!settingsRepository.isPrefetchArticleContentEnabled()) {
             logger.d { "Content prefetch is disabled" }
             return@coroutineScope
@@ -34,12 +40,39 @@ internal class ContentPrefetchRepositoryImpl(
                     pageSize = ContentPrefetchRepository.FIRST_PAGE_SIZE,
                 )
                 logger.d { "Found ${immediateItems.size} items for immediate prefetch" }
+                val total = immediateItems.size
+                var completed = 0
+                var totalImages = 0
                 for (item in immediateItems) {
-                    // fork (Phase 4a): false means the app holds prefetching back; the rest is queued below.
-                    val fetched = contentPrefetcher.prefetch(
-                        PrefetchQueueItem(feedItemId = item.feedItemId, url = item.url),
+                    var includesImages = false
+                    // fork (Phase 4a): allowed=false means the app holds prefetching back; the rest is queued below.
+                    val outcome = contentPrefetcher.prefetchWithDetails(
+                        item = PrefetchQueueItem(feedItemId = item.feedItemId, url = item.url),
+                        onStart = { title, cacheImages ->
+                            includesImages = cacheImages
+                            onProgress(
+                                SyncPrefetchProgress(
+                                    completedCount = completed,
+                                    totalCount = total,
+                                    currentTitle = title,
+                                    cachedImagesCount = totalImages,
+                                    includesImages = cacheImages,
+                                ),
+                            )
+                        },
                     )
-                    if (!fetched) break
+                    if (!outcome.allowed) break
+                    completed++
+                    totalImages += outcome.fetchedImages
+                    onProgress(
+                        SyncPrefetchProgress(
+                            completedCount = completed,
+                            totalCount = total,
+                            currentTitle = outcome.title,
+                            cachedImagesCount = totalImages,
+                            includesImages = includesImages,
+                        ),
+                    )
                 }
 
                 val queueItems = databaseHelper.getUnfetchedItems().map { item ->

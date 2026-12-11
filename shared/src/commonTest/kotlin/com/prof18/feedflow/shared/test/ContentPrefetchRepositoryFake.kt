@@ -1,6 +1,7 @@
 package com.prof18.feedflow.shared.test
 
 import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchRepository
+import com.prof18.feedflow.shared.domain.contentprefetch.SyncPrefetchProgress
 
 class ContentPrefetchRepositoryFake : ContentPrefetchRepository {
     var cancelFetchingCalled = false
@@ -9,6 +10,10 @@ class ContentPrefetchRepositoryFake : ContentPrefetchRepository {
     var prefetchContentCalled = false
 
     override suspend fun prefetchContent() {
+        prefetchContentCalled = true
+    }
+
+    override suspend fun prefetchContent(onProgress: (SyncPrefetchProgress) -> Unit) {
         prefetchContentCalled = true
     }
 

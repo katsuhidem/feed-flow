@@ -175,10 +175,10 @@ countReadInIds:
 SELECT COUNT(*) FROM feed_item WHERE is_read = 1 AND url_hash IN :urlHashes;
 
 selectPrefetchAssetInfo:
-SELECT url_hash, url, content, image_url FROM feed_item WHERE url_hash = :urlHash;
+SELECT url_hash, url, title, content, image_url FROM feed_item WHERE url_hash = :urlHash;
 
 selectUnreadFetchedForBackfill:
-SELECT url_hash, url, content, image_url FROM feed_item
+SELECT url_hash, url, title, content, image_url FROM feed_item
 WHERE is_read = 0 AND content_fetched = 1 AND is_blocked = 0
 ORDER BY
     CASE WHEN :sortOrder = 'ASC' THEN pub_date END ASC,

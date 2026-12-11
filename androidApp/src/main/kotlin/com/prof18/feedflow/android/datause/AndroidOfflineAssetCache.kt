@@ -40,7 +40,7 @@ class AndroidOfflineAssetCache(
         articleId: String,
         imageUrls: List<String>,
         heroImageUrl: String?,
-    ) = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO) {
         var cachedCount = 0
         var skippedCount = 0
         for (url in imageUrls) {
@@ -61,6 +61,7 @@ class AndroidOfflineAssetCache(
                     "cache_mb=${store.totalBytes() / (1024 * 1024)}"
             }
         }
+        cachedCount
     }
 
     override fun isBackfilled(articleId: String): Boolean =

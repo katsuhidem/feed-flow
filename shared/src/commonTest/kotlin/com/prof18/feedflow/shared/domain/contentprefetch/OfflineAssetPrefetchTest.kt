@@ -2,11 +2,14 @@ package com.prof18.feedflow.shared.domain.contentprefetch
 
 import co.touchlab.kermit.Logger
 import com.prof18.feedflow.core.model.ArticleOpenMode
+import com.prof18.feedflow.core.model.BackgroundPrefetchStatus
 import com.prof18.feedflow.core.model.FeedItem
 import com.prof18.feedflow.core.model.FeedSource
 import com.prof18.feedflow.core.model.ParsedFeedSource
 import com.prof18.feedflow.core.model.PrefetchQueueItem
+import com.prof18.feedflow.core.model.SyncProgressStage
 import com.prof18.feedflow.database.DatabaseHelper
+import com.prof18.feedflow.shared.data.SettingsRepository
 import com.prof18.feedflow.shared.domain.feeditem.ArticleContentParser
 import com.prof18.feedflow.shared.domain.feeditem.ArticlePrefetchParseResult
 import com.prof18.feedflow.shared.domain.feeditem.FeedItemContentFileHandler
@@ -14,6 +17,8 @@ import com.prof18.feedflow.shared.domain.feeditem.ReaderContentFetcher
 import com.prof18.feedflow.shared.domain.feeditem.StagedReaderContent
 import com.prof18.feedflow.shared.test.KoinTestBase
 import com.prof18.feedflow.shared.test.TestDispatcherProvider.testDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.koin.core.module.Module
 import org.koin.dsl.module
@@ -173,6 +178,70 @@ class OfflineAssetPrefetchTest : KoinTestBase() {
         )
     }
 
+    @Test
+    fun `prefetchContent and background backfill report title, image counts, and return to Idle`() =
+        runTest(testDispatcher) {
+            seedItem(
+                id = "p-1",
+                url = "https://example.com/p1",
+                feedContent = "<p><img src='/a.png'></p>",
+                imageUrl = "https://example.com/hero1.jpg",
+                contentFetched = false,
+            )
+            seedItem(
+                id = "b-1",
+                url = "https://example.com/b1",
+                feedContent = "<p><img src='/b.png'></p>",
+                imageUrl = "https://example.com/hero2.jpg",
+                contentFetched = true,
+            )
+            parseResults["https://example.com/p1"] = ArticlePrefetchParseResult(
+                extractedHtml = "<article>body</article>",
+                rawHtml = null,
+            )
+            fileHandler.saveFeedItemContentToFile("b-1", "<article>already extracted</article>")
+
+            val settingsRepo: SettingsRepository = get()
+            settingsRepo.setPrefetchArticleContent(true)
+            val prefetcher = createPrefetcher()
+            val repo = ContentPrefetchRepositoryImpl(
+                logger = Logger.withTag("TestPrefetchRepo"),
+                settingsRepository = settingsRepo,
+                databaseHelper = databaseHelper,
+                contentPrefetcher = prefetcher,
+                backgroundPrefetchScheduler = object : BackgroundPrefetchScheduler {
+                    override fun start() = Unit
+                    override suspend fun cancel() = Unit
+                    override fun pause() = Unit
+                },
+            )
+
+            val syncEvents = mutableListOf<SyncPrefetchProgress>()
+            repo.prefetchContent { syncEvents += it }
+
+            assertTrue(syncEvents.isNotEmpty())
+            assertEquals("Title p-1", syncEvents.last().currentTitle)
+            assertEquals(1, syncEvents.last().completedCount)
+            assertEquals(1, syncEvents.last().totalCount)
+            assertEquals(2, syncEvents.last().cachedImagesCount)
+            assertTrue(syncEvents.last().includesImages)
+
+            val bgStates = mutableListOf<BackgroundPrefetchStatus>()
+            val collector = launch(UnconfinedTestDispatcher(testScheduler)) {
+                prefetcher.backgroundStatus.collect { bgStates += it }
+            }
+            prefetcher.prefetchQueuedBatch()
+            collector.cancel()
+
+            val runningBackfill = bgStates.filterIsInstance<BackgroundPrefetchStatus.Running>()
+                .filter { it.stage == SyncProgressStage.BACKFILLING_ASSETS }
+            assertTrue(runningBackfill.isNotEmpty())
+            assertEquals("Title b-1", runningBackfill.last().currentItemLabel)
+            assertEquals(1, runningBackfill.last().completedCount)
+            assertEquals(2, runningBackfill.last().cachedImagesCount)
+            assertEquals(BackgroundPrefetchStatus.Idle, prefetcher.backgroundStatus.value)
+        }
+
     private suspend fun seedItem(
         id: String,
         url: String,
@@ -239,9 +308,10 @@ class OfflineAssetPrefetchTest : KoinTestBase() {
 
         override fun isEnabled(): Boolean = enabled
 
-        override suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?) {
+        override suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?): Int {
             cacheCallCount++
             cachedByArticle[articleId] = imageUrls
+            return imageUrls.size
         }
 
         override fun isBackfilled(articleId: String): Boolean = articleId in backfilled

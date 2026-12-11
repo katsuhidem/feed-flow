@@ -66,6 +66,7 @@ import com.prof18.feedflow.android.ui.style.Spacing
 import com.prof18.feedflow.android.ui.utils.LocalFeedFlowStrings
 import com.prof18.feedflow.android.ui.utils.LocalReduceMotion
 import com.prof18.feedflow.android.ui.utils.scrollToItemConditionally
+import com.prof18.feedflow.core.model.BackgroundPrefetchStatus
 import com.prof18.feedflow.core.model.FeedFilter
 import com.prof18.feedflow.core.model.FeedItemId
 import com.prof18.feedflow.core.model.FeedLayout
@@ -77,7 +78,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val listTopContentPadding = 4.dp
-private val feedLoaderReservedHeight = 48.dp
+private val feedLoaderReservedHeight = 56.dp
 private val floatingToolbarHeight = 64.dp
 private val scrimFeather = 24.dp
 
@@ -224,8 +225,11 @@ fun AndroidHomeScreenContent(
                 else -> {
                     val pullToRefreshState = rememberPullToRefreshState()
                     val isRefreshing = displayState.feedUpdateStatus.isLoading()
+                    val isShowingProgressPill = isRefreshing ||
+                        (displayState.backgroundPrefetchStatus is BackgroundPrefetchStatus.Running &&
+                            displayState.pendingNewArticlesCount == 0)
                     val reserveLoaderSpace = rememberReserveLoaderSpace(
-                        isRefreshing = isRefreshing,
+                        isRefreshing = isShowingProgressPill,
                         isAwayFromTop = showScrollToTopButton,
                     )
                     PullToRefreshBox(
@@ -347,7 +351,13 @@ fun AndroidHomeScreenContent(
                     .padding(top = topInset + Spacing.small),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                FeedRefreshPill(loadingState = displayState.feedUpdateStatus)
+                FeedRefreshPill(
+                    loadingState = displayState.feedUpdateStatus,
+                    backgroundPrefetchStatus = displayState.backgroundPrefetchStatus,
+                    isTailnetStarting = displayState.isTailnetStarting,
+                    isNewArticlesPillVisible = displayState.pendingNewArticlesCount > 0 &&
+                        !displayState.feedUpdateStatus.isLoading(),
+                )
                 NewArticlesPill(
                     count = displayState.pendingNewArticlesCount,
                     loadingState = displayState.feedUpdateStatus,
