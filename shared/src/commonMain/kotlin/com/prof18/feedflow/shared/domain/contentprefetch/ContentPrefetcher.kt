@@ -51,9 +51,11 @@ internal class ContentPrefetcher(
                 )
             }
             for (item in queuedItems) {
+                var currentTitle: String? = null
                 val outcome = prefetchWithDetails(
                     item = item,
                     onStart = { title, includesImages ->
+                        currentTitle = title
                         backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
                             stage = SyncProgressStage.PREFETCHING_CONTENT,
                             completedCount = processed,
@@ -61,6 +63,18 @@ internal class ContentPrefetcher(
                             currentItemLabel = title,
                             cachedImagesCount = totalImages,
                             includesImages = includesImages,
+                        )
+                    },
+                    onImageProgress = { imgDone, imgTotal, newlyFetched ->
+                        backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                            stage = SyncProgressStage.PREFETCHING_CONTENT,
+                            completedCount = processed,
+                            totalCount = queuedItems.size,
+                            currentItemLabel = currentTitle,
+                            cachedImagesCount = totalImages + newlyFetched,
+                            currentAssetDone = imgDone,
+                            currentAssetTotal = imgTotal,
+                            includesImages = cacheAssets,
                         )
                     },
                 )
@@ -91,6 +105,7 @@ internal class ContentPrefetcher(
     internal suspend fun prefetchWithDetails(
         item: PrefetchQueueItem,
         onStart: (title: String?, includesImages: Boolean) -> Unit = { _, _ -> },
+        onImageProgress: (processed: Int, total: Int, newlyFetched: Int) -> Unit = { _, _, _ -> },
     ): PrefetchItemOutcome {
         if (gate?.allowsPrefetch() == false) {
             logger.i { "Prefetch held: not allowed on this connection" }
@@ -122,7 +137,12 @@ internal class ContentPrefetcher(
                 baseUrl = item.url,
                 heroImageUrl = assetInfo?.imageUrl,
             )
-            fetchedImages = assetCache.cacheArticleImages(item.feedItemId, urls, assetInfo?.imageUrl)
+            fetchedImages = assetCache.cacheArticleImages(
+                articleId = item.feedItemId,
+                imageUrls = urls,
+                heroImageUrl = assetInfo?.imageUrl,
+                onImageProgress = onImageProgress,
+            )
             assetCache.markBackfilled(item.feedItemId)
         }
         // Failed items are marked as fetched too: prefetch is best-effort.
@@ -173,7 +193,23 @@ internal class ContentPrefetcher(
                     baseUrl = item.url,
                     heroImageUrl = item.imageUrl,
                 )
-                totalImages += cache.cacheArticleImages(item.feedItemId, urls, item.imageUrl)
+                totalImages += cache.cacheArticleImages(
+                    articleId = item.feedItemId,
+                    imageUrls = urls,
+                    heroImageUrl = item.imageUrl,
+                    onImageProgress = { imgDone, imgTotal, newlyFetched ->
+                        backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(
+                            stage = SyncProgressStage.BACKFILLING_ASSETS,
+                            completedCount = processed,
+                            totalCount = candidates.size,
+                            currentItemLabel = title,
+                            cachedImagesCount = totalImages + newlyFetched,
+                            currentAssetDone = imgDone,
+                            currentAssetTotal = imgTotal,
+                            includesImages = true,
+                        )
+                    },
+                )
                 cache.markBackfilled(item.feedItemId)
                 processed++
                 backgroundStatusMutableState.value = BackgroundPrefetchStatus.Running(

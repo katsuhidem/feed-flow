@@ -80,6 +80,8 @@ internal fun formatSyncPillContent(
         }
         val primary = if (total > 0) "$prefix $done/$total" else "$prefix..."
         val secondary = buildDetailLine(
+            assetDone = backgroundPrefetchStatus.currentAssetDone,
+            assetTotal = backgroundPrefetchStatus.currentAssetTotal,
             imagesCount = backgroundPrefetchStatus.cachedImagesCount,
             itemsCount = 0,
             label = backgroundPrefetchStatus.currentItemLabel,
@@ -87,7 +89,12 @@ internal fun formatSyncPillContent(
         return SyncPillContent(
             primaryText = primary,
             secondaryText = secondary,
-            progress = determinateFraction(done, total),
+            progress = determinateFraction(
+                done = done,
+                total = total,
+                subDone = backgroundPrefetchStatus.currentAssetDone,
+                subTotal = backgroundPrefetchStatus.currentAssetTotal,
+            ),
         )
     }
 
@@ -106,7 +113,12 @@ private fun formatInProgressSync(
 
     val done = status.refreshedFeedCount
     val total = status.totalFeedCount
-    val progress = determinateFraction(done, total)
+    val progress = determinateFraction(
+        done = done,
+        total = total,
+        subDone = status.currentAssetDone,
+        subTotal = status.currentAssetTotal,
+    )
 
     return when (status.stage) {
         SyncProgressStage.CONNECTING -> SyncPillContent(
@@ -120,6 +132,8 @@ private fun formatInProgressSync(
         SyncProgressStage.FETCHING_FEEDS -> SyncPillContent(
             primaryText = if (total > 0) "フィードを取得中 $done/$total" else "フィードを取得中...",
             secondaryText = buildDetailLine(
+                assetDone = 0,
+                assetTotal = 0,
                 imagesCount = 0,
                 itemsCount = status.fetchedItemsCount,
                 label = status.currentItemLabel,
@@ -146,8 +160,11 @@ private fun formatInProgressSync(
         )
 
         SyncProgressStage.SYNCING_STATUS -> SyncPillContent(
-            primaryText = "既読・未読を同期中...",
-            secondaryText = status.fetchedItemsCount.takeIf { it > 0 }?.let { "未読 ${it}件を反映中" },
+            primaryText = if (status.fetchedItemsCount > 0) {
+                "既読・未読を同期中 (未読 ${status.fetchedItemsCount}件)"
+            } else {
+                "既読・未読を同期中..."
+            },
         )
 
         SyncProgressStage.CHECKING_DUPLICATES -> SyncPillContent(
@@ -159,6 +176,8 @@ private fun formatInProgressSync(
             SyncPillContent(
                 primaryText = if (total > 0) "$prefix $done/$total" else "$prefix...",
                 secondaryText = buildDetailLine(
+                    assetDone = status.currentAssetDone,
+                    assetTotal = status.currentAssetTotal,
                     imagesCount = status.cachedImagesCount,
                     itemsCount = 0,
                     label = status.currentItemLabel,
@@ -170,6 +189,8 @@ private fun formatInProgressSync(
         SyncProgressStage.BACKFILLING_ASSETS -> SyncPillContent(
             primaryText = if (total > 0) "未読の画像をキャッシュ中 $done/$total" else "未読の画像をキャッシュ中...",
             secondaryText = buildDetailLine(
+                assetDone = status.currentAssetDone,
+                assetTotal = status.currentAssetTotal,
                 imagesCount = status.cachedImagesCount,
                 itemsCount = 0,
                 label = status.currentItemLabel,
@@ -178,21 +199,40 @@ private fun formatInProgressSync(
         )
 
         SyncProgressStage.CLEANING_UP -> SyncPillContent(
-            primaryText = "既読記事とキャッシュを掃除中...",
+            primaryText = if (total > 0) "既読記事とキャッシュを掃除中 $done/$total" else "既読記事とキャッシュを掃除中...",
+            progress = progress,
         )
     }
 }
 
-private fun determinateFraction(done: Int, total: Int): Float? =
-    if (done > 0 && total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+private fun determinateFraction(
+    done: Int,
+    total: Int,
+    subDone: Int = 0,
+    subTotal: Int = 0,
+): Float? {
+    if (total <= 0) return null
+    val subFraction = if (subTotal > 0 && subDone > 0) {
+        (subDone.toFloat() / subTotal.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val combined = done.toFloat() + subFraction
+    return if (combined > 0f) (combined / total.toFloat()).coerceIn(0f, 1f) else null
+}
 
 private fun buildDetailLine(
+    assetDone: Int,
+    assetTotal: Int,
     imagesCount: Int,
     itemsCount: Int,
     label: String?,
 ): String? {
     val parts = buildList {
-        if (imagesCount > 0) add("画像 ${imagesCount}枚取得")
+        when {
+            assetTotal > 0 -> add("画像 $assetDone/$assetTotal")
+            imagesCount > 0 -> add("画像 ${imagesCount}枚取得")
+        }
         if (itemsCount > 0) add("${itemsCount}件取得")
         label?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
     }
@@ -247,6 +287,7 @@ internal fun FeedRefreshPill(
         )
 
         Surface(
+            modifier = Modifier.widthIn(max = MAX_PILL_WIDTH),
             shape = PILL_SHAPE,
             color = homeFloatingToolbarContainerColor(),
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -277,7 +318,7 @@ internal fun FeedRefreshPill(
                 }
 
                 Column(
-                    modifier = Modifier.widthIn(max = MAX_TEXT_WIDTH),
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
@@ -291,7 +332,7 @@ internal fun FeedRefreshPill(
                             text = content.secondaryText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -301,10 +342,10 @@ internal fun FeedRefreshPill(
     }
 }
 
-private val PILL_SHAPE = RoundedCornerShape(24.dp)
+private val PILL_SHAPE = RoundedCornerShape(20.dp)
 private val PILL_ELEVATION = 6.dp
 private val INDICATOR_SIZE = 18.dp
 private val INDICATOR_STROKE = 2.dp
-private val MAX_TEXT_WIDTH = 280.dp
+private val MAX_PILL_WIDTH = 640.dp
 
 private const val ANIMATION_DURATION = 350

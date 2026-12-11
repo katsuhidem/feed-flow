@@ -78,7 +78,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private val listTopContentPadding = 4.dp
-private val feedLoaderReservedHeight = 56.dp
+private val feedLoaderReservedHeight = 64.dp
 private val floatingToolbarHeight = 64.dp
 private val scrimFeather = 24.dp
 
@@ -347,7 +347,7 @@ fun AndroidHomeScreenContent(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .zIndex(zIndex = 0.75f)
-                    .padding(horizontal = Spacing.regular)
+                    .padding(horizontal = Spacing.small)
                     .padding(top = topInset + Spacing.small),
                 contentAlignment = Alignment.TopCenter,
             ) {

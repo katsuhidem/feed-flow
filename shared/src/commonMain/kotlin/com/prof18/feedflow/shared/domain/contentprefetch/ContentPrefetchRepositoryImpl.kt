@@ -45,11 +45,13 @@ internal class ContentPrefetchRepositoryImpl(
                 var totalImages = 0
                 for (item in immediateItems) {
                     var includesImages = false
+                    var currentTitle: String? = null
                     // fork (Phase 4a): allowed=false means the app holds prefetching back; the rest is queued below.
                     val outcome = contentPrefetcher.prefetchWithDetails(
                         item = PrefetchQueueItem(feedItemId = item.feedItemId, url = item.url),
                         onStart = { title, cacheImages ->
                             includesImages = cacheImages
+                            currentTitle = title
                             onProgress(
                                 SyncPrefetchProgress(
                                     completedCount = completed,
@@ -57,6 +59,19 @@ internal class ContentPrefetchRepositoryImpl(
                                     currentTitle = title,
                                     cachedImagesCount = totalImages,
                                     includesImages = cacheImages,
+                                ),
+                            )
+                        },
+                        onImageProgress = { imgDone, imgTotal, newlyFetched ->
+                            onProgress(
+                                SyncPrefetchProgress(
+                                    completedCount = completed,
+                                    totalCount = total,
+                                    currentTitle = currentTitle,
+                                    cachedImagesCount = totalImages + newlyFetched,
+                                    currentArticleImagesDone = imgDone,
+                                    currentArticleImagesTotal = imgTotal,
+                                    includesImages = includesImages,
                                 ),
                             )
                         },

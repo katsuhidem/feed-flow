@@ -15,7 +15,12 @@ interface OfflineAssetCache {
      * Downloads and caches [imageUrls], and warms list thumbnails for [heroImageUrl].
      * Returns the number of newly downloaded images saved into the disk cache.
      */
-    suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?): Int
+    suspend fun cacheArticleImages(
+        articleId: String,
+        imageUrls: List<String>,
+        heroImageUrl: String?,
+        onImageProgress: (processed: Int, total: Int, newlyFetched: Int) -> Unit = { _, _, _ -> },
+    ): Int
 
     /** True if [articleId] has already been backfilled for offline asset caching. */
     fun isBackfilled(articleId: String): Boolean

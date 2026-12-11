@@ -43,6 +43,8 @@ data class InProgressFeedUpdateStatus(
     val currentItemLabel: String? = null,
     val fetchedItemsCount: Int = 0,
     val cachedImagesCount: Int = 0,
+    val currentAssetDone: Int = 0,
+    val currentAssetTotal: Int = 0,
     val includesImages: Boolean = false,
 ) : FeedUpdateStatus
 
@@ -64,6 +66,8 @@ sealed interface BackgroundPrefetchStatus {
         val totalCount: Int,
         val currentItemLabel: String? = null,
         val cachedImagesCount: Int = 0,
+        val currentAssetDone: Int = 0,
+        val currentAssetTotal: Int = 0,
         val includesImages: Boolean = false,
     ) : BackgroundPrefetchStatus
 }

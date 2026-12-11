@@ -31,7 +31,9 @@ class ReadArticleCleaner internal constructor(
         val deletedImages: Int,
     )
 
-    suspend fun cleanExpiredReadArticles(): CleanupResult {
+    suspend fun cleanExpiredReadArticles(
+        onProgress: (cleaned: Int, total: Int) -> Unit = { _, _ -> },
+    ): CleanupResult {
         val retentionDays = settingsRepository.getReadArticleCleanupDays()
         if (retentionDays <= 0) {
             logger.d { "ReadCleanup: skipped (disabled)" }
@@ -40,6 +42,9 @@ class ReadArticleCleaner internal constructor(
 
         val thresholdMillis = clock.now().minus(retentionDays.days).toEpochMilliseconds()
         val expiredItems = databaseHelper.getExpiredReadItems(readBeforeMillis = thresholdMillis)
+        if (expiredItems.isNotEmpty()) {
+            onProgress(0, expiredItems.size)
+        }
 
         // Extract image URLs before deleting article HTML files.
         val imageUrlsByItem: List<Pair<PrefetchAssetInfo, List<String>>> = expiredItems.map { item ->
@@ -66,7 +71,7 @@ class ReadArticleCleaner internal constructor(
         }
 
         var deletedImages = 0
-        for ((item, imageUrls) in imageUrlsByItem) {
+        imageUrlsByItem.forEachIndexed { index, (item, imageUrls) ->
             fileHandler.deleteFeedItemContent(item.feedItemId)
             val safeImageUrls = imageUrls.filterNot { it in remainingHeroImages }
             val safeHeroImage = item.imageUrl?.takeIf { it !in remainingHeroImages }
@@ -75,6 +80,7 @@ class ReadArticleCleaner internal constructor(
                 imageUrls = safeImageUrls,
                 heroImageUrl = safeHeroImage,
             ) ?: 0
+            onProgress(index + 1, imageUrlsByItem.size)
         }
 
         val deletedOrphans = fileHandler.deleteOrphanContent(remainingIds)

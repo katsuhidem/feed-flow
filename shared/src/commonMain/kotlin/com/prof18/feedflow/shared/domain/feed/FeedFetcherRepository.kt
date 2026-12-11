@@ -172,7 +172,15 @@ class FeedFetcherRepository internal constructor(
             )
         }
         cleanOldFeeds(publishToFeedList)
-        readArticleCleaner?.cleanExpiredReadArticles()
+        readArticleCleaner?.cleanExpiredReadArticles { cleaned, total ->
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = cleaned,
+                    totalFeedCount = total,
+                    stage = SyncProgressStage.CLEANING_UP,
+                ),
+            )
+        }
         isFeedSyncDone = true
         updateRefreshCount()
         if (publishToFeedList) {
@@ -210,7 +218,15 @@ class FeedFetcherRepository internal constructor(
         }
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
-        readArticleCleaner?.cleanExpiredReadArticles()
+        readArticleCleaner?.cleanExpiredReadArticles { cleaned, total ->
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = cleaned,
+                    totalFeedCount = total,
+                    stage = SyncProgressStage.CLEANING_UP,
+                ),
+            )
+        }
         isFeedSyncDone = true
         updateRefreshCount()
         if (publishToFeedList) {
@@ -279,7 +295,15 @@ class FeedFetcherRepository internal constructor(
         )
         // After fetching new feeds, delete old ones based on user settings
         cleanOldFeeds(publishToFeedList)
-        readArticleCleaner?.cleanExpiredReadArticles()
+        readArticleCleaner?.cleanExpiredReadArticles { cleaned, total ->
+            emitProgress(
+                InProgressFeedUpdateStatus(
+                    refreshedFeedCount = cleaned,
+                    totalFeedCount = total,
+                    stage = SyncProgressStage.CLEANING_UP,
+                ),
+            )
+        }
         isFeedSyncDone = true
         updateRefreshCount()
         if (publishToFeedList) {
@@ -327,6 +351,8 @@ class FeedFetcherRepository internal constructor(
                 stage = SyncProgressStage.PREFETCHING_CONTENT,
                 currentItemLabel = progress.currentTitle,
                 cachedImagesCount = progress.cachedImagesCount,
+                currentAssetDone = progress.currentArticleImagesDone,
+                currentAssetTotal = progress.currentArticleImagesTotal,
                 includesImages = progress.includesImages,
             ),
         )
@@ -336,6 +362,7 @@ class FeedFetcherRepository internal constructor(
         logger.i {
             "SyncProgress: stage=${status.stage} count=${status.refreshedFeedCount}/${status.totalFeedCount} " +
                 "items=${status.fetchedItemsCount} images=${status.cachedImagesCount} " +
+                "asset=${status.currentAssetDone}/${status.currentAssetTotal} " +
                 "label=${status.currentItemLabel?.take(32) ?: "-"}"
         }
         feedStateRepository.emitUpdateStatus(status)

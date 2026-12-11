@@ -220,6 +220,7 @@ class OfflineAssetPrefetchTest : KoinTestBase() {
             repo.prefetchContent { syncEvents += it }
 
             assertTrue(syncEvents.isNotEmpty())
+            assertTrue(syncEvents.any { it.currentArticleImagesDone == 1 && it.currentArticleImagesTotal == 2 })
             assertEquals("Title p-1", syncEvents.last().currentTitle)
             assertEquals(1, syncEvents.last().completedCount)
             assertEquals(1, syncEvents.last().totalCount)
@@ -236,6 +237,7 @@ class OfflineAssetPrefetchTest : KoinTestBase() {
             val runningBackfill = bgStates.filterIsInstance<BackgroundPrefetchStatus.Running>()
                 .filter { it.stage == SyncProgressStage.BACKFILLING_ASSETS }
             assertTrue(runningBackfill.isNotEmpty())
+            assertTrue(runningBackfill.any { it.currentAssetDone == 1 && it.currentAssetTotal == 2 })
             assertEquals("Title b-1", runningBackfill.last().currentItemLabel)
             assertEquals(1, runningBackfill.last().completedCount)
             assertEquals(2, runningBackfill.last().cachedImagesCount)
@@ -308,9 +310,20 @@ class OfflineAssetPrefetchTest : KoinTestBase() {
 
         override fun isEnabled(): Boolean = enabled
 
-        override suspend fun cacheArticleImages(articleId: String, imageUrls: List<String>, heroImageUrl: String?): Int {
+        override suspend fun cacheArticleImages(
+            articleId: String,
+            imageUrls: List<String>,
+            heroImageUrl: String?,
+            onImageProgress: (processed: Int, total: Int, newlyFetched: Int) -> Unit,
+        ): Int {
             cacheCallCount++
             cachedByArticle[articleId] = imageUrls
+            if (imageUrls.isNotEmpty()) {
+                onImageProgress(0, imageUrls.size, 0)
+                imageUrls.forEachIndexed { idx, _ ->
+                    onImageProgress(idx + 1, imageUrls.size, idx + 1)
+                }
+            }
             return imageUrls.size
         }
 

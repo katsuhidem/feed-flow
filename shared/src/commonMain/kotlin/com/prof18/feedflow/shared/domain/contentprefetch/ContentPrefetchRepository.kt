@@ -10,6 +10,8 @@ data class SyncPrefetchProgress(
     val totalCount: Int,
     val currentTitle: String?,
     val cachedImagesCount: Int,
+    val currentArticleImagesDone: Int = 0,
+    val currentArticleImagesTotal: Int = 0,
     val includesImages: Boolean,
 )
 

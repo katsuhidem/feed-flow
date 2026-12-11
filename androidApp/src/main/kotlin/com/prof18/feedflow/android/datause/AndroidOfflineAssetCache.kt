@@ -40,17 +40,21 @@ class AndroidOfflineAssetCache(
         articleId: String,
         imageUrls: List<String>,
         heroImageUrl: String?,
+        onImageProgress: (processed: Int, total: Int, newlyFetched: Int) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         var cachedCount = 0
         var skippedCount = 0
-        for (url in imageUrls) {
+        val total = imageUrls.size
+        if (total > 0) {
+            onImageProgress(0, total, 0)
+        }
+        imageUrls.forEachIndexed { index, url ->
             if (store.contains(url)) {
                 skippedCount++
-                continue
-            }
-            if (fetchAndStoreSync(url) != null) {
+            } else if (fetchAndStoreSync(url) != null) {
                 cachedCount++
             }
+            onImageProgress(index + 1, total, cachedCount)
         }
         if (!heroImageUrl.isNullOrBlank()) {
             warmCoilThumbnail(heroImageUrl)
