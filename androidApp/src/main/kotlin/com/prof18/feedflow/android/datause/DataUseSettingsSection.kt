@@ -66,6 +66,20 @@ internal fun DataUseSettingsSection(setup: DataUseSetup, modifier: Modifier = Mo
             style = MaterialTheme.typography.bodySmall,
         )
 
+        val preferFeedOnMobile by setup.prefs.preferFeedContentOnMobileUncached.collectAsStateWithLifecycle()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "モバイル回線で未キャッシュならフィードの内容を表示", modifier = Modifier.weight(1f))
+            Switch(
+                checked = preferFeedOnMobile,
+                onCheckedChange = { setup.prefs.setPreferFeedContentOnMobileUncached(it) },
+            )
+        }
+        Text(
+            text = "記事の開き方がリーダー（Webサイト）でも、モバイル回線で本文キャッシュがない場合は通信せずにフィードの内容を表示します。" +
+                "フィードの内容がない場合や、ツールバーから手動で切り替えた場合は Web サイトを取得します。",
+            style = MaterialTheme.typography.bodySmall,
+        )
+
         if (BuildConfig.DEBUG) {
             val treatAsMobile by setup.prefs.debugTreatAsMobile.collectAsStateWithLifecycle()
             Row(verticalAlignment = Alignment.CenterVertically) {

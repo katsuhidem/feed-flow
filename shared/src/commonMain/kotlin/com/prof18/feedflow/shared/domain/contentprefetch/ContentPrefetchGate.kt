@@ -15,4 +15,10 @@ interface ContentPrefetchGate {
      * again later.
      */
     fun allowsPrefetch(): Boolean
+
+    /**
+     * fork (Phase 4q): true when on a mobile connection and the user prefers showing feed content
+     * instead of fetching the web page over mobile data when no local reader cache exists.
+     */
+    fun preferFeedContentWhenUncached(): Boolean = false
 }

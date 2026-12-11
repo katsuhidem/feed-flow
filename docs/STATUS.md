@@ -1,9 +1,17 @@
 # STATUS
 
-最終更新: 2026-12-11(エージェント。Phase 4p は完了し、人の指示で main にマージ済み。次は Phase 4 の項目から、使ってみて不足を感じたものに着手する)
+最終更新: 2026-12-11(エージェント。Phase 4q を `phase/4q` ブランチで実装・単体テスト・実機導入まで完了し、プッシュ済み。人の実機確認と `main` へのマージ待ち)
 
 ## 現在地
 
+- フェーズ: Phase 4q(モバイル回線で未キャッシュ時にフィード内容を表示する設定)を `phase/4q` ブランチで実装・検証済み(2026-12-11。ブランチ `phase/4q` は `phase/4p` 先頭 `01239d86e` から作成。計画は `docs/PLAN.md`「Phase 4q」)
+  - 実装:
+    - `shared/.../contentprefetch/ContentPrefetchGate.kt` / `androidApp/.../datause/DataUsePrefs.kt` / `DataUseSetup.kt` / `DataUseSettingsSection.kt`: 「設定 → 読み方 → 通信量」に「モバイル回線で未キャッシュならフィードの内容を表示」(既定オン)を追加し、`ContentPrefetchGate.preferFeedContentWhenUncached()` が設定オンかつモバイル回線(またはデバッグのモバイル検証スイッチオン)のとき `true` を返すようにした
+    - `shared/.../presentation/ReaderModeViewModel.kt`: 記事の開き方が Web リーダー(`ShownContentSource.WEB`)でも、ローカル本文キャッシュ(`.html`)がなく `preferFeedContentWhenUncached() == true` のときは Web 取得せずフィードの内容を表示(`shownContentSource = FEED`、`canToggleContentSource = true`、ログ `ReaderMobileFallback: ...`)。ローカルキャッシュがある記事はキャッシュ済みリーダー本文を表示し、フィード内容が空の記事は白画面を避けて Web 取得へフォールバック。ツールバーの手動切替(`toggleContentSource`)時は明示操作として Web 取得を実行。3スロットスワイプの隣記事先読み(`loadNeighborWebOrFallback`)でも未キャッシュ＋モバイル時は Web 通信ゼロで隣記事のフィード内容を事前準備する
+  - テスト・ビルド:
+    - `ReaderPagerWindowTest` に 2 件追加(モバイル未キャッシュ時に Web 取得せずフィード内容を表示・キャッシュ済み記事はリーダー本文表示・隣記事も Web 通信ゼロでフィード内容先読み・手動切替時は Web 取得、およびフィード内容が空なら Web 取得へフォールバック)。`:shared:jvmTest`(`ReaderPagerWindowTest` / `ReaderModeViewModelTest`)、`:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
+  - 実機(2026-12-11 18:16、Fold8。adb で導入・起動・crash バッファ確認):
+    - デバッグ APK 導入と起動成功、crash バッファは空(画面ロック中のため、設定スイッチの見た目とモバイル回線／検証スイッチでの実動作は人へ確認依頼)
 - フェーズ: Phase 4p(同期・先読みの進捗詳細表示＋オフラインコピー削除後の再取得対応)は完了(2026-12-11)。人の指示によりエージェントが `phase/4p` を `main` に fast-forward マージして `origin/main` へプッシュ済み(`main` と `phase/4p` は `be43e3d14` で一致)。この STATUS の締めのコミットだけが、マージの後に `phase/4p` に載っている(文書だけ。次のフェーズのブランチはここから切る)。ブランチ `phase/4p` は `phase/4o` 先頭 `351ccb415` から作成。計画は `docs/PLAN.md`「Phase 4p」
   - 実装:
     - `core/.../FeedUpdateStatus.kt`: `SyncProgressStage` enum(接続中 / フィード一覧 / RSS フィード / FreshRSS 記事 / ブックマーク / 既読・未読同期 / 重複確認 / 本文・画像先読み / 未読画像バックフィル / 自動掃除)を追加し、`InProgressFeedUpdateStatus` へ対象名・取得記事数・新規キャッシュ画像枚数・記事内画像進捗(`currentAssetDone`/`currentAssetTotal`)・画像キャッシュ有無を追加。また `PullToRefreshBox` や `NewArticlesPill` と干渉しないよう、バックグラウンド先読み専用の `BackgroundPrefetchStatus`(`Idle` / `Running`) を分離して定義
@@ -369,15 +377,16 @@
 
 ## 次の作業
 
-1. Phase 4(拡張)の各項目は、使ってみて不足を感じた順に着手する(PLAN)。どの項目から始めるかを人と決める
+1. Phase 4q(`phase/4q`)の「設定 → 読み方 → 通信量」の新スイッチとモバイル回線／検証スイッチ時の動作を人が実機で確認し、問題なければ `main` へマージする
 2. 機会があれば、動画や埋め込みのある記事で、モバイル回線のときに止まることを見る(Phase 4a の未確認の点)
-3. 次のフェーズのブランチは、`phase/4p` の先頭(この STATUS の締めのコミット)から切る
 
 ## 人への依頼
 
-- いま依頼していることはありません。日常で使ってみて気づいた点や、次に着手したい項目があれば知らせてください。
+- `phase/4q`(モバイル回線で未キャッシュ時にフィード内容を表示する設定)を実機(Fold8)へ導入済みです。「設定 → 読み方 → 通信量 → モバイル回線で未キャッシュならフィードの内容を表示」(既定オン)の表示と、モバイル回線(または検証スイッチオン)で未キャッシュ記事を開いたときの挙動を確認し、問題なければ `main` へのマージ可否を知らせてください。
 
 ## 人からの連絡
+
+- 2026-12-11: モバイル回線でキャッシュがない場合は記事の開き方がリーダー(Webサイト)の場合でもフィードの内容を表示する設定を追加してほしい(Phase 4q)。
 
 - 2026-12-11: Phase 4p を `main` へマージするよう指示。
 

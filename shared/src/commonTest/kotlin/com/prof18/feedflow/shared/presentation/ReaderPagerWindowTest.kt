@@ -42,6 +42,7 @@ class ReaderPagerWindowTest : KoinTestBase() {
     private val parsedUrls = mutableListOf<String>()
     private val challengedUrls = mutableSetOf<String>()
     private var prefetchAllowed = true
+    private var preferFeedWhenUncached = false
     private val sessionHttp = FakeWebsiteSessionHttp()
 
     override fun getTestModules(): List<Module> =
@@ -52,6 +53,7 @@ class ReaderPagerWindowTest : KoinTestBase() {
                     object : ContentPrefetchGate {
                         override fun wifiOnly(): Boolean = true
                         override fun allowsPrefetch(): Boolean = prefetchAllowed
+                        override fun preferFeedContentWhenUncached(): Boolean = preferFeedWhenUncached
                     }
                 }
                 single<ArticleContentParser> {
@@ -79,6 +81,7 @@ class ReaderPagerWindowTest : KoinTestBase() {
         parsedUrls.clear()
         challengedUrls.clear()
         prefetchAllowed = true
+        preferFeedWhenUncached = false
     }
 
     @Test
@@ -221,7 +224,77 @@ class ReaderPagerWindowTest : KoinTestBase() {
             assertEquals(45, pos2?.totalArticles)
         }
 
-    private suspend fun seedArticles(vararg ids: String): List<FeedItem> {
+    @Test
+    fun `mobile uncached setting shows feed content for uncached web-reader articles and preloads neighbor feed content`() =
+        runTest(testDispatcher) {
+            prefetchAllowed = false
+            preferFeedWhenUncached = true
+            val items = seedArticles(
+                "uncached-1",
+                "cached-2",
+                "uncached-3",
+                feedContentById = mapOf(
+                    "uncached-1" to "<p>Feed summary 1</p>",
+                    "cached-2" to "<p>Feed summary 2</p>",
+                    "uncached-3" to "<p>Feed summary 3</p>",
+                ),
+            )
+            contentFileHandler.saveFeedItemContentToFile("cached-2", "<article>Cached reader 2</article>")
+
+            // Open uncached-1 -> shows feed content with zero web fetch, and preloads cached-2 as WEB.
+            viewModel.loadReaderContent(items[0].toUrlInfo())
+            viewModel.beginReadingSession()
+            advanceUntilIdle()
+
+            val state1 = assertIs<ReaderModeState.Success>(viewModel.readerModeState.value)
+            assertEquals(ShownContentSource.FEED, state1.readerModeData.shownContentSource)
+            assertEquals("<p>Feed summary 1</p>", state1.readerModeData.content)
+            assertTrue(state1.readerModeData.canToggleContentSource)
+            assertTrue(parsedUrls.isEmpty())
+
+            val neighbor2 = assertIs<ReaderModeState.Success>(viewModel.pagerWindowState.value.next?.state)
+            assertEquals(ShownContentSource.WEB, neighbor2.readerModeData.shownContentSource)
+            assertEquals("<article>Cached reader 2</article>", neighbor2.readerModeData.content)
+
+            // Move to cached-2 -> next neighbor uncached-3 is preloaded as FEED with zero web fetch.
+            viewModel.navigateToNextArticle()
+            advanceUntilIdle()
+            val neighbor3 = assertIs<ReaderModeState.Success>(viewModel.pagerWindowState.value.next?.state)
+            assertEquals(ShownContentSource.FEED, neighbor3.readerModeData.shownContentSource)
+            assertEquals("<p>Feed summary 3</p>", neighbor3.readerModeData.content)
+            assertTrue(parsedUrls.isEmpty())
+
+            // Move to uncached-3 and explicitly toggle to WEB -> bypasses setting and fetches web content.
+            viewModel.navigateToNextArticle()
+            advanceUntilIdle()
+            assertTrue(parsedUrls.isEmpty())
+
+            viewModel.toggleContentSource()
+            advanceUntilIdle()
+            val toggled = assertIs<ReaderModeState.Success>(viewModel.readerModeState.value)
+            assertEquals(ShownContentSource.WEB, toggled.readerModeData.shownContentSource)
+            assertEquals(listOf(items[2].url), parsedUrls)
+        }
+
+    @Test
+    fun `mobile uncached setting falls back to web fetch when feed has no content`() =
+        runTest(testDispatcher) {
+            prefetchAllowed = false
+            preferFeedWhenUncached = true
+            val items = seedArticles("no-feed-body")
+
+            viewModel.loadReaderContent(items[0].toUrlInfo())
+            advanceUntilIdle()
+
+            val state = assertIs<ReaderModeState.Success>(viewModel.readerModeState.value)
+            assertEquals(ShownContentSource.WEB, state.readerModeData.shownContentSource)
+            assertEquals(listOf(items[0].url), parsedUrls)
+        }
+
+    private suspend fun seedArticles(
+        vararg ids: String,
+        feedContentById: Map<String, String?> = emptyMap(),
+    ): List<FeedItem> {
         val feedSource = FeedSource(
             id = "pager-source",
             url = "https://example.com/rss.xml",
@@ -256,7 +329,7 @@ class ReaderPagerWindowTest : KoinTestBase() {
                 url = "https://example.com/articles/$id",
                 title = "Title $id",
                 subtitle = "Subtitle $id",
-                content = null,
+                content = feedContentById[id],
                 imageUrl = null,
                 feedSource = feedSource,
                 pubDateMillis = baseTime - index * 1_000L,

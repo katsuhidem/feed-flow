@@ -2,6 +2,7 @@ package com.prof18.feedflow.shared.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import co.touchlab.kermit.Logger
 import com.prof18.feedflow.core.domain.DateFormatter
 import com.prof18.feedflow.core.model.ArticleOpenMode
 import com.prof18.feedflow.core.model.ArticleReportMessage
@@ -67,6 +68,7 @@ class ReaderModeViewModel internal constructor(
     private val contentPrefetchGate: ContentPrefetchGate? = null,
 ) : ViewModel() {
 
+    private val logger = Logger.withTag("ReaderMode")
     val verificationAvailable: Boolean = coordinator.available
     private val verificationMutableState = MutableStateFlow(ReaderVerificationState())
     val verificationState = verificationMutableState.asStateFlow()
@@ -205,6 +207,7 @@ class ReaderModeViewModel internal constructor(
     fun loadReaderContent(urlInfo: FeedItemUrlInfo) {
         if (urlInfo.id != currentArticleId) articleRevealMutableState.value = null
         val effectiveSource = urlInfo.effectiveContentSource()
+        val mobileFeedFallback = contentPrefetchGate?.preferFeedContentWhenUncached() == true
         val isSameArticle = selectArticle(urlInfo) && lastRequestedSource == effectiveSource
         if (!isSameArticle) {
             cancelNeighborJob(urlInfo.id)
@@ -212,6 +215,7 @@ class ReaderModeViewModel internal constructor(
             val canUseCache = cached != null &&
                 !cached.needsForegroundLoad &&
                 cached.requestedSource == effectiveSource &&
+                cached.mobileFeedFallback == mobileFeedFallback &&
                 cached.state is ReaderModeState.Success
             lastRequestedSource = effectiveSource
             if (canUseCache) {
@@ -326,8 +330,21 @@ class ReaderModeViewModel internal constructor(
                 // Feed content preferred; fall back to web parsing when the feed ships no content.
                 loadFeedContent(urlInfo) ?: loadWebContent(urlInfo, requestedArticleId, ticket)
             } else {
-                // Web content preferred; use the feed copy when fetching, parsing, or loading times out.
-                loadWebContent(urlInfo, requestedArticleId, ticket) ?: loadFeedContent(urlInfo)
+                // Web content preferred:
+                // 1. Reuse local cached reader HTML without network.
+                // 2. fork (Phase 4q): when uncached on mobile and setting is enabled, show feed content
+                //    instead of fetching over mobile data (fall back to web only if feed has no content).
+                // 3. Otherwise fetch web content and fall back to feed content on failure/timeout.
+                loadCachedWebContent(urlInfo, requestedArticleId)
+                    ?: if (contentPrefetchGate?.preferFeedContentWhenUncached() == true) {
+                        loadFeedContent(urlInfo)?.also {
+                            logger.i {
+                                "ReaderMobileFallback: article=$requestedArticleId source=feed (uncached on mobile)"
+                            }
+                        } ?: loadWebContent(urlInfo, requestedArticleId, ticket)
+                    } else {
+                        loadWebContent(urlInfo, requestedArticleId, ticket) ?: loadFeedContent(urlInfo)
+                    }
             }
 
             if (currentArticleId != requestedArticleId) return@launch
@@ -339,6 +356,23 @@ class ReaderModeViewModel internal constructor(
             }
             emitIfStillCurrent(requestedArticleId, state)
         }
+    }
+
+    private suspend fun loadCachedWebContent(
+        urlInfo: FeedItemUrlInfo,
+        requestedArticleId: String,
+    ): ReaderModeData? {
+        if (!urlInfo.canOpenWebReaderMode()) return null
+        val content = feedItemContentFileHandler.loadFeedItemContent(requestedArticleId)
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        if (currentArticleId != requestedArticleId) return null
+        return buildReaderModeData(
+            urlInfo = urlInfo,
+            content = content,
+            shownContentSource = ShownContentSource.WEB,
+            canToggleContentSource = hasAvailableFeedContent(urlInfo.id),
+        )
     }
 
     private suspend fun loadWebContent(
@@ -557,6 +591,7 @@ class ReaderModeViewModel internal constructor(
                     requestedSource = source,
                     state = state,
                     needsForegroundLoad = false,
+                    mobileFeedFallback = contentPrefetchGate?.preferFeedContentWhenUncached() == true,
                 )
             }
             refreshPagerWindow()
@@ -718,9 +753,11 @@ class ReaderModeViewModel internal constructor(
             return
         }
         val effectiveSource = urlInfo.effectiveContentSource()
+        val mobileFeedFallback = contentPrefetchGate?.preferFeedContentWhenUncached() == true
         val existing = pageCache[id]
         if (existing != null &&
             existing.requestedSource == effectiveSource &&
+            existing.mobileFeedFallback == mobileFeedFallback &&
             (existing.state !is ReaderModeState.Loading || existing.needsForegroundLoad)
         ) {
             return
@@ -732,6 +769,7 @@ class ReaderModeViewModel internal constructor(
             requestedSource = effectiveSource,
             state = ReaderModeState.Loading,
             needsForegroundLoad = false,
+            mobileFeedFallback = mobileFeedFallback,
         )
         refreshPagerWindow()
 
@@ -748,12 +786,14 @@ class ReaderModeViewModel internal constructor(
                         requestedSource = effectiveSource,
                         state = result.state,
                         needsForegroundLoad = false,
+                        mobileFeedFallback = mobileFeedFallback,
                     )
                     NeighborLoadResult.Deferred -> CachedPage(
                         urlInfo = urlInfo,
                         requestedSource = effectiveSource,
                         state = ReaderModeState.Loading,
                         needsForegroundLoad = true,
+                        mobileFeedFallback = mobileFeedFallback,
                     )
                 }
                 refreshPagerWindow()
@@ -793,6 +833,16 @@ class ReaderModeViewModel internal constructor(
                     canToggleContentSource = hasAvailableFeedContent(urlInfo.id),
                 )
                 return NeighborLoadResult.Ready(ReaderModeState.Success(data))
+            }
+            // fork (Phase 4q): uncached on mobile with setting enabled -> preload feed content without network.
+            if (allowFeedFallback && contentPrefetchGate?.preferFeedContentWhenUncached() == true) {
+                val feedData = loadFeedContent(urlInfo)
+                if (feedData != null) {
+                    logger.i {
+                        "ReaderMobileFallback: neighbor article=${urlInfo.id} source=feed (uncached on mobile)"
+                    }
+                    return NeighborLoadResult.Ready(ReaderModeState.Success(feedData))
+                }
             }
             if (contentPrefetchGate?.allowsPrefetch() == false) {
                 return NeighborLoadResult.Deferred
@@ -929,6 +979,7 @@ class ReaderModeViewModel internal constructor(
         val requestedSource: ShownContentSource,
         val state: ReaderModeState,
         val needsForegroundLoad: Boolean = false,
+        val mobileFeedFallback: Boolean = false,
     )
 
     private sealed interface NeighborLoadResult {

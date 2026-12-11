@@ -65,6 +65,9 @@ class DataUseSetup(app: Application) {
             if (kind != NetworkKind.WIFI) log.i { "prefetch held: wifi_only=true kind=$kind" }
             return kind == NetworkKind.WIFI
         }
+
+        override fun preferFeedContentWhenUncached(): Boolean =
+            prefs.preferFeedContentOnMobileUncached.value && currentKind() == NetworkKind.MOBILE
     }
 
     /** Images the user opened by hand (the full-screen viewer); these load on any connection. */

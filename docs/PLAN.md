@@ -1079,6 +1079,28 @@ Phase 3までで日常利用できる状態になるので、ここからは使�
 - [ ] 単体テストが通る(進捗テキストの整形、`GReaderRepository` / `ContentPrefetcher` からの進捗発行と完了後の `Idle` 復帰)。
 - [ ] 実機で同期を実行したとき、各工程の進捗(`SyncProgress: ...`)がログに出て、画面上のピルに「今なにをどれだけ取得しているか」が表示される。crash バッファは空。
 
+## Phase 4q モバイル回線で未キャッシュ時にフィード内容を表示する設定
+
+人の依頼(2026-12-11)で、モバイル回線時に本文キャッシュ(`.html`)がない記事を開いた場合、記事の開き方がリーダー(Web サイト)であっても Web 取得せずフィードの内容を表示する設定を追加します。
+
+### 決定(人の依頼にもとづく、2026-12-11)
+
+- **設定とゲート(`DataUsePrefs` / `DataUseSetup` / `ContentPrefetchGate`)**:
+  - 「設定 → 読み方 → 通信量」(`DataUseSettingsSection`)に「モバイル回線で未キャッシュならフィードの内容を表示」(既定オン)を追加する。
+  - `ContentPrefetchGate.preferFeedContentWhenUncached()` を追加し、設定オンかつ現在回線がモバイル回線(またはデバッグのモバイル検証スイッチオン)のとき `true` を返す。
+- **リーダーモードの挙動(`ReaderModeViewModel`)**:
+  - 記事の開き方が Web リーダー(`ShownContentSource.WEB`)のとき:
+    1. ローカル本文キャッシュ(`.html`)があれば通信せずにキャッシュ済みリーダー本文を表示する。
+    2. キャッシュがなく `preferFeedContentWhenUncached() == true` のときは、Web 取得を行わず `loadFeedContent` でフィードの内容を表示する(`shownContentSource = FEED`、`canToggleContentSource = true`)。ログに `ReaderMobileFallback: ...` を出力する。
+    3. フィードの内容自体が空の記事は、白画面を避けるため通常の Web 取得へフォールバックする。
+  - ツールバーの「Web サイトの内容を表示」(`toggleContentSource`)を明示的に押したときは、設定をバイパスして Web 取得する。
+  - 3スロットスワイプの隣記事先読み(`loadNeighborWebOrFallback`)でも、キャッシュがなく `preferFeedContentWhenUncached() == true` かつフィード内容がある場合は、Web 通信ゼロで隣記事をフィード内容の実ビューとして事前準備する。
+
+### 完了条件
+
+- [ ] 単体テストが通る(モバイル未キャッシュ時に Web 取得せずフィード内容を表示、キャッシュありならキャッシュ済みリーダー本文を表示、フィード内容が空なら Web 取得にフォールバック、手動切替時は Web 取得、隣記事先読みもフィード内容を即準備、設定オフ時は従来通り Web 取得)。
+- [ ] 実機で「読み方 → 通信量」に新スイッチが表示され、モバイル検証スイッチ ON + 未キャッシュ記事を開いたときに `ReaderMobileFallback: ...` とフィード内容表示を確認できる。crash バッファは空。
+
 ## Phase 5 iOS対応
 
 Android版が日常利用できる状態になってから着手し、共通コードを再利用してiOS固有の部分だけを作ります。
