@@ -660,6 +660,11 @@ UPDATE feed_item
 SET content_fetched = :contentFetched
 WHERE url_hash = :urlHash;
 
+resetUnreadAndBookmarkedContentFetched:
+UPDATE feed_item
+SET content_fetched = 0
+WHERE is_read = 0 OR is_bookmarked = 1;
+
 selectFirstUnfetchedItemsBatch:
 SELECT feed_item.url_hash, feed_item.url
 FROM feed_item

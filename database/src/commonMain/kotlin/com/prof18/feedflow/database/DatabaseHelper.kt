@@ -2242,6 +2242,13 @@ class DatabaseHelper(
             )
         }
 
+    // fork (Phase 4p): allow cleared offline copies of unread/bookmarked articles to be re-fetched on next sync
+    suspend fun resetUnreadAndBookmarkedContentFetched() =
+        dbRef.transactionWithContext(backgroundDispatcher, suspensionGuardReason = "Resetting downloaded content state") {
+            dbRef.feedItemQueries.resetUnreadAndBookmarkedContentFetched()
+            dbRef.contentPrefetchQueueQueries.clearQueue()
+        }
+
     suspend fun insertPrefetchQueueItems(items: List<PrefetchQueueItem>, currentTimeMillis: Long) =
         dbRef.transactionWithContext(backgroundDispatcher, suspensionGuardReason = "Queueing article prefetch") {
             items.forEach { item ->

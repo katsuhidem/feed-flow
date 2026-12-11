@@ -4,8 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.prof18.feedflow.core.model.AutoDeletePeriod
 import com.prof18.feedflow.core.model.BackgroundSyncRestrictions
+import com.prof18.feedflow.database.DatabaseHelper
 import com.prof18.feedflow.shared.data.SettingsRepository
 import com.prof18.feedflow.shared.domain.BackgroundSyncScheduler
+import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchRepository
 import com.prof18.feedflow.shared.domain.contentprefetch.OfflineAssetCache
 import com.prof18.feedflow.shared.domain.feeditem.FeedItemContentFileHandler
 import com.prof18.feedflow.shared.domain.model.SyncPeriod
@@ -22,6 +24,8 @@ class SyncAndStorageSettingsViewModel internal constructor(
     private val feedItemContentFileHandler: FeedItemContentFileHandler,
     private val backgroundSyncScheduler: BackgroundSyncScheduler,
     private val offlineAssetCache: OfflineAssetCache? = null,
+    private val databaseHelper: DatabaseHelper? = null,
+    private val contentPrefetchRepository: ContentPrefetchRepository? = null,
 ) : ViewModel() {
 
     private val stateMutableFlow = MutableStateFlow(SyncAndStorageState())
@@ -127,8 +131,10 @@ class SyncAndStorageSettingsViewModel internal constructor(
 
     fun clearDownloadedArticleContent() {
         viewModelScope.launch {
+            contentPrefetchRepository?.cancelFetching()
             feedItemContentFileHandler.clearAllContent()
             offlineAssetCache?.clearAll()
+            databaseHelper?.resetUnreadAndBookmarkedContentFetched()
         }
     }
 

@@ -483,6 +483,8 @@ private fun getCoreModule(appConfig: AppConfig) = module {
             feedItemContentFileHandler = get(),
             backgroundSyncScheduler = get(),
             offlineAssetCache = getOrNull(),
+            databaseHelper = get(),
+            contentPrefetchRepository = get(),
         )
     }
 

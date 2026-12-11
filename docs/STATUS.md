@@ -13,8 +13,9 @@
     - `shared/.../feed/ReadArticleCleaner.kt` / `FeedFetcherRepository.kt`: GReader / Feedbin / RSS の全同期経路で各段階と `n/total` 件数・フィード名・先読み・自動掃除(`cleaned/total`)の進捗を `InProgressFeedUpdateStatus` として発行し、`SyncProgress: ...` ログを出力
     - `shared/.../feed/FeedStateRepository.kt`: 起動時のローカル一覧読み込み(`getFeeds()`)が、裏で進行中の同期ステータスを `FinishedFeedUpdateStatus` で上書きしてしまう既存不具合を修正(実機確認で発見)
     - `androidApp/.../home/FeedRefreshPill.kt` / `AndroidHomeScreenContent.kt` / `HomeScreen.android.kt` / `HomeDisplayState.kt`: 同期ピルの横幅上限を `640.dp`(狭い画面では左右 8dp 余白以外の全幅)に広げ、2行目の補足を最大 2 行まで表示して省略を極力回避。Tailscale 起動中表示、各工程と `n/total` 件数(記事内画像 `画像 m/k`・自動掃除 `n/total` 含む)、分母確定時の確定型 `CircularProgressIndicator`(記事内画像の小刻みな進みも滑らかに反映)、同期完了後のバックグラウンド先読み進捗表示に対応
+    - `database/.../FeedItem.sq` / `DatabaseHelper.kt` / `shared/.../SyncAndStorageSettingsViewModel.kt` / `Koin.kt`: 「オフライン用のコピーを削除」時に実行中の先読みをキャンセルし、ファイル・画像キャッシュ削除にあわせて未読・ブックマーク記事の `content_fetched` を `0` にリセットして次の同期でリーダー本文と画像を再取得できるように修正
   - テスト・ビルド:
-    - `FeedRefreshPillTest` 6件(Tailscale 接続中・FreshRSS 記事件数/チャンク進捗・RSS フィード名/件数・本文/記事内画像 `m/k`/累計画像数・自動掃除 `n/total` と未読件数・バックグラウンド先読みと新着ピル優先)、`OfflineAssetPrefetchTest` 1件(同期先読み進捗と画像 `m/k`＋バックグラウンドバックフィルの `Running -> Idle` 遷移)、`FeedStateRepositoryTest` 1件(`getFeeds()` が同期中ステータスを上書きしない)を追加。`:shared:jvmTest`(全件)、`:feedSync:greader:jvmTest`、`:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
+    - `FeedRefreshPillTest` 6件、`OfflineAssetPrefetchTest` 1件、`FeedStateRepositoryTest` 1件、`SyncAndStorageSettingsViewModelTest` 1件(未読・ブックマーク記事のみ `content_fetched=0` へリセット＋先読みキャンセル)を追加。`:shared:jvmTest`(全件)、`:feedSync:greader:jvmTest`、`:androidApp:testFdroidDebugUnitTest`、`:androidApp:assembleFdroidDebug` がすべて通過
   - 実機(2026-12-11 17:05・17:21、Fold8。adb で導入・起動同期ログ・スクリーンショット):
     - 起動直後の同期中に上部ピルに `Tailscale に接続中...` が表示され、直下の記事カードとも重ならず余白が保たれていることをスクリーンショットで確認
     - 横幅拡張＋画像 `m/k`・掃除 `n/total` 反映版を導入し、起動同期ログで `FETCHING_SOURCES` → `FETCHING_ARTICLES` → `FETCHING_STARRED` → `SYNCING_STATUS (items=896)` → `CHECKING_DUPLICATES` → `CLEANING_UP` → `FINISHED` の一連の遷移を確認。crash バッファは空(画面ロック中のため横幅拡張後の見た目は人へ確認依頼)

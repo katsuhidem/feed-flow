@@ -2,9 +2,16 @@ package com.prof18.feedflow.shared.presentation
 
 import app.cash.turbine.test
 import com.prof18.feedflow.core.model.AutoDeletePeriod
+import com.prof18.feedflow.core.model.FeedItemId
+import com.prof18.feedflow.database.DatabaseHelper
+import com.prof18.feedflow.shared.domain.contentprefetch.ContentPrefetchRepository
 import com.prof18.feedflow.shared.domain.feeditem.FeedItemContentFileHandler
 import com.prof18.feedflow.shared.domain.model.SyncPeriod
+import com.prof18.feedflow.shared.test.ContentPrefetchRepositoryFake
 import com.prof18.feedflow.shared.test.KoinTestBase
+import com.prof18.feedflow.shared.test.buildFeedItem
+import com.prof18.feedflow.shared.test.generators.FeedSourceGenerator
+import com.prof18.feedflow.shared.test.toParsedFeedSource
 import kotlinx.coroutines.test.runTest
 import org.koin.test.inject
 import kotlin.test.Test
@@ -16,6 +23,8 @@ class SyncAndStorageSettingsViewModelTest : KoinTestBase() {
 
     private val viewModel: SyncAndStorageSettingsViewModel by inject()
     private val feedItemContentFileHandler: FeedItemContentFileHandler by inject()
+    private val databaseHelper: DatabaseHelper by inject()
+    private val contentPrefetchRepository: ContentPrefetchRepository by inject()
 
     @Test
     fun `state is loaded from settings repository on init`() = runTest {
@@ -101,5 +110,34 @@ class SyncAndStorageSettingsViewModelTest : KoinTestBase() {
         viewModel.clearDownloadedArticleContent()
 
         assertFalse(feedItemContentFileHandler.isContentAvailable(feedItemId))
+    }
+
+    @Test
+    fun `clearDownloadedArticleContent resets content_fetched for unread and bookmarked items only`() = runTest {
+        val source = FeedSourceGenerator.feedSource(id = "src-1", url = "https://example.com/rss", title = "Src", category = null)
+        databaseHelper.insertFeedSource(listOf(source.toParsedFeedSource()))
+        databaseHelper.insertFeedItems(
+            listOf(
+                buildFeedItem(id = "unread", title = "Unread", pubDateMillis = 3, source = source),
+                buildFeedItem(id = "read-plain", title = "Read", pubDateMillis = 2, source = source),
+                buildFeedItem(id = "read-starred", title = "Starred", pubDateMillis = 1, source = source),
+            ),
+            lastSyncTimestamp = 0L,
+        )
+        databaseHelper.updateReadStatus(FeedItemId("read-plain"), isRead = true)
+        databaseHelper.updateReadStatus(FeedItemId("read-starred"), isRead = true)
+        databaseHelper.updateBookmarkStatus(FeedItemId("read-starred"), isBookmarked = true)
+        listOf("unread", "read-plain", "read-starred").forEach { id ->
+            databaseHelper.updateContentFetchedStatus(id, fetched = true)
+            feedItemContentFileHandler.saveFeedItemContentToFile(id, "<article>$id</article>")
+        }
+        assertTrue(databaseHelper.getUnfetchedItems().isEmpty())
+
+        viewModel.clearDownloadedArticleContent()
+
+        assertTrue((contentPrefetchRepository as ContentPrefetchRepositoryFake).cancelFetchingCalled)
+        assertFalse(feedItemContentFileHandler.isContentAvailable("unread"))
+        val unfetchedIds = databaseHelper.getUnfetchedItems().map { it.feedItemId }.toSet()
+        assertEquals(setOf("unread", "read-starred"), unfetchedIds)
     }
 }
